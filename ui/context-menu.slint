@@ -1,0 +1,386 @@
+// Right-click menu of the PDF and DjVu viewer, with fly-out groups.
+// Its building blocks are shared with markdown-menu.slint.
+import { Button, DialogCard } from "controls.slint";
+import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export component MenuSurface inherits Rectangle {
+    in property <length> full-height;
+    private property <bool> appeared: false;
+    Timer { interval: 16ms; running: !root.appeared; triggered => { root.appeared = true; } }
+    opacity: appeared ? 1 : 0;
+    animate opacity { duration: 140ms; easing: ease-out; }
+    in property <length> room;
+    height: min(root.full-height + 2px, root.room);
+    background: Theme.paper;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 12px;
+    drop-shadow-color: #11102a40;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-blur: 22px;
+    callback entered();
+    TouchArea { changed has-hover => { if self.has-hover { root.entered(); } } }
+    view := ScrollView {
+        x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: root.full-height;
+        VerticalLayout {
+            width: view.visible-width;
+            height: root.full-height;
+            padding: 6px;
+            alignment: start;
+            @children
+        }
+    }
+}
+
+export component MenuSeparator inherits Rectangle {
+    height: 9px;
+    Rectangle { x: 8px; width: parent.width - 16px; height: 1px; y: 4px; background: Theme.line; }
+}
+
+export component MenuTitle inherits Rectangle {
+    in property <string> text;
+    in property <bool> back;
+    callback clicked();
+    height: 26px;
+    Text {
+        x: 10px; width: parent.width - 20px; height: parent.height;
+        text: (root.back ? "‹  " : "") + root.text;
+        color: Theme.muted; font-size: 11px; font-weight: 700;
+        vertical-alignment: center; overflow: elide;
+    }
+    if root.back : TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component MenuRow inherits Rectangle {
+    in property <string> text;
+    in property <string> detail;
+    in property <string> shortcut;
+    in property <length> shortcut-width: 48px;
+    in property <image> icon;
+    in property <bool> enabled: true;
+    in property <bool> submenu;
+    in property <bool> open;
+    callback clicked();
+    callback entered();
+    callback back();
+
+    private property <bool> lit: root.enabled && (hit.has-hover || keys.has-focus || root.open);
+    height: root.detail == "" ? 36px : 46px;
+    border-radius: 8px;
+    background: !root.lit ? transparent : hit.pressed ? Theme.pressed : Theme.row;
+    animate background { duration: 110ms; easing: ease-out; }
+    border-width: keys.has-focus ? 1px : 0px;
+    border-color: Theme.accent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    hit := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if root.enabled { root.clicked(); } }
+        changed has-hover => { if self.has-hover { root.entered(); } }
+    }
+    // Icon column: every label starts on the same vertical line.
+    Rectangle {
+        x: 5px; y: (parent.height - self.height) / 2; width: 26px; height: 26px; border-radius: 7px;
+        background: !root.enabled ? Theme.row : root.lit ? Theme.accent : Theme.selected;
+        animate background { duration: 110ms; }
+        Image {
+            source: root.icon; width: 16px; height: 16px;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            colorize: !root.enabled ? Theme.disabled : root.lit ? Theme.on-accent : Theme.accent;
+        }
+    }
+    Text {
+        x: 40px;
+        y: root.detail == "" ? 0px : 6px;
+        width: parent.width - self.x - (root.shortcut != "" ? root.shortcut-width + 10px : root.submenu ? 28px : 8px);
+        height: root.detail == "" ? parent.height : 18px;
+        text: root.text;
+        color: root.enabled ? Theme.text : Theme.disabled;
+        font-size: 13px; font-weight: 500;
+        vertical-alignment: center; overflow: elide;
+    }
+    if root.detail != "" : Text {
+        x: 40px; y: 24px; width: parent.width - 48px; height: 16px;
+        text: root.detail; color: root.enabled ? Theme.muted : Theme.disabled;
+        font-size: 11px; vertical-alignment: center; overflow: elide;
+    }
+    if root.shortcut != "" : Text {
+        x: parent.width - root.shortcut-width - 10px; width: root.shortcut-width; height: parent.height;
+        text: root.shortcut; color: Theme.muted; font-size: 11px;
+        horizontal-alignment: right; vertical-alignment: center;
+    }
+    if root.submenu : Image {
+        source: @image-url("icons/menu-chevron.svg"); width: 14px; height: 14px;
+        x: parent.width - 22px; y: (parent.height - self.height) / 2;
+        colorize: root.enabled ? Theme.muted : Theme.disabled;
+    }
+    keys := FocusScope {
+        width: 0px; enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space || (root.submenu && event.text == Key.RightArrow) {
+                root.clicked();
+                return accept;
+            }
+            if event.text == Key.LeftArrow { root.back(); return accept; }
+            return reject;
+        }
+    }
+}
+
+component LanguageChoice inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback clicked();
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: root.selected ? Theme.paper : hit.has-hover && root.enabled ? Theme.hover : transparent;
+    border-width: root.selected || keys.has-focus ? 1px : 0px;
+    border-color: keys.has-focus ? Theme.accent : Theme.line;
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: "Язык распознавания: " + root.text;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Text {
+        width: parent.width; height: parent.height; text: root.text;
+        color: !root.enabled ? Theme.disabled : root.selected ? Theme.accent : Theme.secondary;
+        font-size: 12px; font-weight: root.selected ? 700 : 500;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    keys := FocusScope {
+        width: 0px; enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+}
+
+export component ContextMenu inherits Rectangle {
+    in property <length> at-x;
+    in property <length> at-y;
+    in property <bool> can-copy;
+    in property <bool> can-paste;
+    // False while a PDF is being edited: text tools make no sense there.
+    in property <bool> can-select;
+    in property <bool> can-mark;
+    in property <bool> can-comment;
+    in property <bool> can-ocr;
+    in property <bool> djvu;
+    in property <bool> registered;
+    in property <bool> multi-page;
+    private property <bool> library: !root.djvu && root.can-select;
+    in property <bool> has-ocr;
+    in property <bool> page-ocr;
+    in property <bool> ocr-busy;
+    in property <int> page-count;
+    in-out property <int> language;
+    callback action(int);
+    callback file(int);
+    callback dismiss();
+
+    // 0: none, 1: text recognition, 2: file, 3: library.
+    private property <int> sub: 0;
+    private property <int> wanted: 0;
+    private property <int> confirm: 0;
+    // A short delay lets the pointer travel diagonally into the fly-out.
+    private property <bool> waiting: false;
+    Timer {
+        interval: 180ms; running: root.waiting;
+        triggered => { root.sub = root.wanted; root.waiting = false; }
+    }
+    function want(target: int) {
+        root.wanted = target;
+        root.waiting = target != root.sub;
+    }
+    function open(target: int) {
+        root.waiting = false;
+        root.sub = root.sub == target ? 0 : target;
+    }
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { root.dismiss(); }
+        }
+    }
+
+    card := MenuSurface {
+        visible: root.confirm == 0;
+        width: min(268px, parent.width - 8px);
+        full-height: (root.can-select ? 282px : 246px) + (root.library ? 36px : 0px);
+        room: parent.height - 8px;
+        x: max(4px, min(root.at-x, parent.width - self.width - 4px));
+        y: max(4px, min(root.at-y, parent.height - self.height - 4px));
+        MenuRow {
+            text: "Копировать"; shortcut: "Ctrl+C"; icon: @image-url("icons/copy.svg");
+            enabled: root.can-copy; entered => { root.want(0); } clicked => { root.action(0); }
+        }
+        MenuRow {
+            text: "Вставить текст…"; icon: @image-url("icons/menu-paste.svg");
+            enabled: root.can-paste; entered => { root.want(0); } clicked => { root.action(1); }
+        }
+        MenuRow {
+            text: "Выделить слово"; icon: @image-url("icons/menu-word.svg");
+            enabled: root.can-select; entered => { root.want(0); } clicked => { root.action(2); }
+        }
+        MenuSeparator { }
+        if root.can-select : MenuRow {
+            text: "Работа с текстом"; icon: @image-url("icons/menu-scan.svg");
+            submenu: true; open: root.sub == 1;
+            entered => { root.want(1); } clicked => { root.open(1); } back => { root.sub = 0; }
+        }
+        MenuRow {
+            text: "Пометить цветом…"; icon: @image-url("icons/mark-marker.svg");
+            enabled: root.can-mark; entered => { root.want(0); } clicked => { root.action(3); }
+        }
+        MenuRow {
+            text: "Оставить комментарий…"; icon: @image-url("icons/menu-comment.svg");
+            enabled: root.can-comment; entered => { root.want(0); } clicked => { root.action(4); }
+        }
+        MenuSeparator { }
+        if root.library : MenuRow {
+            text: "Библиотека"; icon: @image-url("icons/menu-backlinks.svg");
+            submenu: true; open: root.sub == 3;
+            entered => { root.want(3); } clicked => { root.open(3); } back => { root.sub = 0; }
+        }
+        MenuRow {
+            text: "Файл"; icon: @image-url("icons/file.svg");
+            submenu: true; open: root.sub == 2;
+            entered => { root.want(2); } clicked => { root.open(2); } back => { root.sub = 0; }
+        }
+    }
+
+    // Fly-outs go right of the menu, else left, else on top with a back title.
+    if root.sub != 0 && root.confirm == 0 : MenuSurface {
+        property <bool> fits-right: card.x + card.width + 4px + self.width <= parent.width;
+        property <bool> fits-left: card.x >= self.width + 4px;
+        property <length> anchor: root.sub == 1 ? 123px : root.library && root.sub == 2 ? 276px : root.can-select ? 240px : 204px;
+        width: min(root.sub == 2 ? 256px : 318px, parent.width - 8px);
+        full-height: root.sub == 1 ? 179px + (root.djvu ? 101px : 0px) + (root.has-ocr ? 45px : 0px) + (root.page-ocr ? 36px : 0px) : root.sub == 3 ? 156px : 110px;
+        room: parent.height - 8px;
+        x: self.fits-right ? card.x + card.width + 4px
+            : self.fits-left ? card.x - self.width - 4px
+            : clamp(card.x, 4px, max(4px, parent.width - self.width - 4px));
+        y: clamp(card.y + self.anchor - 32px, 4px, max(4px, parent.height - self.height - 4px));
+        entered => { root.want(root.sub); }
+        MenuTitle {
+            text: root.sub == 1 ? "РАСПОЗНАВАНИЕ ТЕКСТА" : root.sub == 3 ? "БИБЛИОТЕКА" : "ФАЙЛ";
+            back: !parent.fits-right && !parent.fits-left;
+            clicked => { root.sub = 0; }
+        }
+        if root.sub == 3 : MenuRow {
+            text: root.can-copy ? "Цитировать в заметке…" : "Ссылка на страницу…";
+            detail: root.multi-page ? "Выделите фрагмент на одной странице" : "В новую или открытую заметку";
+            enabled: !root.multi-page; icon: @image-url("icons/menu-backlinks.svg");
+            entered => { root.want(3); } clicked => { root.action(11); } back => { root.sub = 0; }
+        }
+        if root.sub == 3 : MenuRow {
+            text: root.registered ? "Карточка статьи…" : "Добавить текущий PDF";
+            icon: @image-url("icons/file.svg");
+            entered => { root.want(3); } clicked => { root.action(12); } back => { root.sub = 0; }
+        }
+        if root.sub == 3 : MenuRow {
+            text: "Открыть библиотеку"; icon: @image-url("icons/md-folder.svg");
+            entered => { root.want(3); } clicked => { root.action(13); } back => { root.sub = 0; }
+        }
+        if root.sub == 1 : Rectangle {
+            height: 40px;
+            Rectangle {
+                x: 4px; y: 4px; width: parent.width - 8px; height: 32px;
+                border-radius: 8px; background: Theme.row;
+                HorizontalLayout {
+                    padding: 3px; spacing: 3px;
+                    LanguageChoice {
+                        text: "Ру"; selected: root.language == 0; enabled: !root.ocr-busy;
+                        clicked => { root.language = 0; }
+                    }
+                    LanguageChoice {
+                        text: "En"; selected: root.language == 1; enabled: !root.ocr-busy;
+                        clicked => { root.language = 1; }
+                    }
+                    LanguageChoice {
+                        text: "Ру+En"; selected: root.language == 2; enabled: !root.ocr-busy;
+                        clicked => { root.language = 2; }
+                    }
+                }
+            }
+        }
+        if root.sub == 1 : MenuSeparator { }
+        if root.sub == 1 : MenuRow {
+            text: "Распознать эту страницу";
+            detail: root.ocr-busy ? "Идёт распознавание" : root.can-ocr ? "Страница под курсором" : "На странице уже есть текст";
+            icon: @image-url("icons/menu-page.svg");
+            enabled: root.can-ocr && !root.ocr-busy; entered => { root.want(1); } clicked => { root.action(5); } back => { root.sub = 0; }
+        }
+        if root.sub == 1 : MenuRow {
+            text: "Распознать весь документ…";
+            detail: root.ocr-busy ? "Идёт распознавание" : "Страниц: " + root.page-count;
+            icon: @image-url("icons/menu-pages.svg");
+            enabled: !root.ocr-busy; entered => { root.want(1); } clicked => { root.confirm = 6; } back => { root.sub = 0; }
+        }
+        if root.sub == 1 && root.djvu : MenuSeparator { }
+        if root.sub == 1 && root.djvu : MenuRow {
+            text: "Сохранить DjVu с текстом…";
+            detail: root.has-ocr ? "Встроить распознавание в копию" : "Сначала распознайте страницы";
+            icon: @image-url("icons/menu-save-as.svg");
+            enabled: root.has-ocr && !root.ocr-busy; entered => { root.want(1); } clicked => { root.action(7); } back => { root.sub = 0; }
+        }
+        if root.sub == 1 && root.djvu : MenuRow {
+            text: "Сохранить DjVu без текста…";
+            detail: "Копия без встроенного слоя";
+            icon: @image-url("icons/menu-pages.svg");
+            enabled: !root.ocr-busy; entered => { root.want(1); } clicked => { root.confirm = 10; } back => { root.sub = 0; }
+        }
+        if root.sub == 1 && root.has-ocr : MenuSeparator { }
+        if root.sub == 1 && root.page-ocr : MenuRow {
+            text: "Удалить OCR этой страницы…"; icon: @image-url("icons/minus.svg");
+            enabled: !root.ocr-busy; entered => { root.want(1); } clicked => { root.confirm = 8; } back => { root.sub = 0; }
+        }
+        if root.sub == 1 && root.has-ocr : MenuRow {
+            text: "Удалить OCR документа…"; icon: @image-url("icons/close.svg");
+            enabled: !root.ocr-busy; entered => { root.want(1); } clicked => { root.confirm = 9; } back => { root.sub = 0; }
+        }
+        if root.sub == 2 : MenuRow {
+            text: "Показать в проводнике"; icon: @image-url("icons/folder.svg");
+            entered => { root.want(2); } clicked => { root.file(0); } back => { root.sub = 0; }
+        }
+        if root.sub == 2 : MenuRow {
+            text: "Открыть в терминале"; icon: @image-url("icons/terminal.svg");
+            entered => { root.want(2); } clicked => { root.file(1); } back => { root.sub = 0; }
+        }
+    }
+
+    if root.confirm != 0 : Rectangle {
+        background: #10191c44;
+        TouchArea { clicked => { root.dismiss(); } }
+        DialogCard {
+            width: min(422px, parent.width - 12px); height: min(222px, parent.height - 12px);
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            TouchArea { }
+            VerticalLayout {
+                padding: 16px; spacing: 10px;
+                Text { text: root.confirm == 6 ? "Распознать весь документ?" : root.confirm == 10 ? "Сохранить копию без текста?" : root.confirm == 8 ? "Удалить OCR этой страницы?" : "Удалить OCR всего документа?"; color: Theme.text; font-size: 16px; font-weight: 600; wrap: word-wrap; }
+                Text {
+                    text: root.confirm == 10 ? "Из копии будут удалены все встроенные текстовые слои, включая исходный текст книги. Поиск и копирование текста в ней станут недоступны." :
+                        root.confirm != 6 ? "Распознанный текст будет удалён из профиля Digamma. Чтобы его вернуть, потребуется повторное распознавание." :
+                        "Страниц: " + root.page-count + ". Готовый текст будет пропущен. Результат сохраняется в профиль и восстановится при следующем открытии. Обработка займёт время. Готовы подождать?";
+                    color: Theme.secondary; font-size: 13px; wrap: word-wrap;
+                }
+                Text { text: root.confirm == 6 ? "При смене вкладки обработка остановится." : "Исходный файл не изменится."; color: Theme.secondary; font-size: 12px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 10px; height: 34px;
+                    Button { text: "Отмена"; horizontal-stretch: 1; clicked => { root.dismiss(); } }
+                    Button { text: root.confirm == 6 ? "Распознать" : root.confirm == 10 ? "Сохранить…" : "Удалить"; primary: true; horizontal-stretch: 1; clicked => { root.action(root.confirm); } }
+                }
+            }
+        }
+    }
+}

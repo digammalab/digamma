@@ -1,0 +1,2333 @@
+import { Desk, DeskRow, DeskPanel } from "desk.slint";
+export { Desk, DeskRow }
+import { Button, Tool, CopyTool, FindTool, EditTool, ZoomTools, Divider, DialogCard } from "controls.slint";
+import { CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { ContextMenu } from "context-menu.slint";
+import { RecentPanel, RecentFile } from "recent.slint";
+export { RecentFile }
+import { AnnotationTools, StrokePalette } from "annotation-tools.slint";
+import { MarkdownPanel, MarkdownTab, NoteBlock, NoteCell, NoteMark, InkRun, SciencePart, SciencePreview, NotePhoto, PhotoView } from "markdown.slint";
+export { MarkdownTab, NoteBlock, NoteCell, NoteMark, InkRun, SciencePart, SciencePreview, NotePhoto, PhotoView }
+import { PageWindow, PagePart } from "page-ops.slint";
+export { PageWindow, PagePart }
+import { EditPanel } from "edit-panel.slint";
+import { PageText, PdfInk } from "pdf-paragraph.slint";
+export { PdfInk }
+import { SettingsPanel } from "settings-panel.slint";
+import { RecoveryPanel } from "recovery-panel.slint";
+import { AppMenu, AboutPanel, LibraryInfo, MenuAction, TabMenu, WindowControls } from "shell.slint";
+
+export enum ZoomMode { manual, fit-width, fit-page }
+export enum CommentTarget { card, parent, child, replies }
+
+export struct PagePlacement {
+    y: length,
+    width: length,
+    height: length,
+}
+
+export struct HighlightRect {
+    x: float, y: float, width: float, height: float, hit: int, last-hit: int,
+}
+
+export struct SelectionRect { x: float, y: float, width: float, height: float }
+export struct ProjectEntry {label:string, path:string, folder:bool, depth:int, folded:bool}
+export struct DjNote { page:int, shade:color, pin:bool, author:string, body:string, boxes:[SelectionRect] }
+
+export struct PdfPageRow {
+    number: int,
+    width-pt: float,
+    height-pt: float,
+    bitmap: image,
+    loaded: bool,
+    error: string,
+    raster-width: int,
+    raster-height: int,
+    highlights: [HighlightRect],
+    selection: [SelectionRect],
+    thumbnail: image,
+    thumbnail-loaded: bool,
+    thumbnail-error: string,
+}
+
+component ReplyMap inherits Rectangle {
+    in property <PdfPageRow> page;
+    in property <bool> manual;
+    in property <float> px;
+    in property <float> py;
+    in property <color> sample;
+    in property <bool> enabled;
+    callback pick(bool,float,float);
+    private property <bool> ready: page.loaded || page.thumbnail-loaded;
+    private property <float> pw: max(1,page.width-pt);
+    private property <float> ph: max(1,page.height-pt);
+    Rectangle { width: 1px; y: 16px; height: parent.height - 32px; background: Theme.line; }
+    VerticalLayout {
+        padding: 14px; spacing: 8px;
+        HorizontalLayout {
+            height: 32px; spacing: 6px;
+            Text { text: "Значок ответа"; font-size: 13px; font-weight: 600; color: Theme.title; vertical-alignment: center; }
+            Button { text: "Авто"; active: !root.manual; enabled: root.enabled;
+                accessible-label: "Разместить значок автоматически"; clicked => { root.pick(false,0,0); } }
+        }
+        area := Rectangle {
+            vertical-stretch: 1; background: Theme.canvas; border-radius: 9px;
+            border-color: keys.has-focus ? Theme.accent : Theme.line; border-width: keys.has-focus ? 2px : 1px;
+            if !root.ready : Text {
+                text: root.page.error == "" ? "Загрузка страницы…" : "Нет изображения страницы";
+                color: Theme.muted; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center;
+            }
+            sheet := Rectangle {
+                visible: root.ready; clip: true;
+                property <length> unit: max(0px,min((parent.width - 16px) / root.pw, (parent.height - 16px) / root.ph));
+                width: self.unit * root.pw; height: self.unit * root.ph;
+                x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+                background: white;
+                Image {
+                    source: root.page.loaded ? root.page.bitmap : root.page.thumbnail;
+                    width: parent.width; height: parent.height; image-fit: fill;
+                }
+                if root.manual || hit.has-hover : Rectangle {
+                    property <length> cx: !root.manual && hit.has-hover ? hit.mouse-x : root.px * parent.width;
+                    property <length> cy: !root.manual && hit.has-hover ? hit.mouse-y : root.py * parent.height;
+                    x: self.cx - self.width/2; y: self.cy - self.height/2;
+                    width: sheet.unit * 20; height: self.width; background: root.sample;
+                    border-color: #22213b; border-width: 1px;
+                    opacity: root.manual ? 1 : 0.72;
+                }
+                hit := TouchArea {
+                    enabled: root.enabled && root.ready; mouse-cursor: crosshair;
+                    clicked => {
+                        keys.focus();
+                        root.pick(true, self.mouse-x / max(1px,self.width), self.mouse-y / max(1px,self.height));
+                    }
+                }
+            }
+            keys := FocusScope {
+                width: 0px;
+                enabled: root.enabled && root.ready;
+                accessible-role: image;
+                accessible-label: "Положение значка ответа. Стрелки сдвигают на один пункт, с Shift — на десять.";
+                key-pressed(event) => {
+                    let dx = event.text == Key.LeftArrow ? -1 : event.text == Key.RightArrow ? 1 : 0;
+                    let dy = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1 : 0;
+                    if dx != 0 || dy != 0 {
+                        let step = event.modifiers.shift ? 10 : 1;
+                        root.pick(true, clamp((root.manual ? root.px : 0.5) + dx * step / root.pw,0,1),
+                            clamp((root.manual ? root.py : 0.5) + dy * step / root.ph,0,1));
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+        }
+        Text {
+            text: root.manual ? "X " + round(root.px * root.pw) + " · Y " + round(root.py * root.ph) + " пт от верхнего левого угла"
+                              : "По умолчанию — рядом с адресатом";
+            color: Theme.secondary; font-size: 11px; wrap: word-wrap;
+        }
+        Text { text: "Щёлкните на странице. Стрелки — 1 пт, с Shift — 10 пт."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+    }
+}
+
+export struct TabRow {
+    symbol: string,
+    title: string,
+    active: bool,
+    dirty: bool,
+}
+
+export struct OutlineRow {
+    node-id: int, title: string, indent: length,
+    has-children: bool, expanded: bool, page-label: string, selected: bool,
+}
+
+export struct PropertyRow { label: string, value: string, y: length, height: length }
+export struct CommentRow {
+    record-id: int, author: string, author-initials: string, author-color: color, author-ink: color,
+    subtitle: string, preview: string, page: string, selected: bool, reply-count: int,
+}
+
+export struct ReplyRow {
+    record-id: int, author: string, author-color: color, preview: string, filtered: bool,
+}
+
+component ReplyList inherits Rectangle {
+    in property <[ReplyRow]> rows;
+    callback back();
+    callback open-reply(int);
+    background: Theme.paper;
+    Text {
+        x: 12px; y: 0px; width: parent.width - 130px; height: 42px;
+        text: "Прямые ответы · " + root.rows.length;
+        font-size: 13px; font-weight: 600; color: Theme.title; vertical-alignment: center;
+    }
+    Button {
+        x: parent.width - 106px; y: 7px; width: 94px; height: 28px;
+        text: "К тексту"; accessible-label: "Вернуться к тексту комментария";
+        clicked => { root.back(); }
+    }
+    ListView {
+        x: 0px; y: 42px; width: parent.width; height: parent.height - self.y;
+        horizontal-scrollbar-policy: always-off;
+        for reply in root.rows : Rectangle {
+            height: 72px;
+            background: touch.has-hover ? Theme.selected : Theme.paper;
+            accessible-role: button;
+            accessible-label: reply.author + ", " + reply.preview + (reply.filtered ? ", снять фильтр и открыть" : ", открыть ответ");
+            accessible-action-default => { root.open-reply(reply.record-id); }
+            Rectangle { x: 12px; y: 0px; width: parent.width - 24px; height: 1px; background: Theme.line; }
+            Rectangle { x: 12px; y: 12px; width: 8px; height: 8px; border-radius: 4px; background: reply.author-color; }
+            Text {
+                x: 26px; y: 7px; width: parent.width - (reply.filtered ? 180px : 106px); height: 18px;
+                text: reply.author; color: Theme.title; font-size: 12px; font-weight: 600; overflow: elide;
+            }
+            Text {
+                x: parent.width - 154px; y: 7px; width: 142px; height: 18px; horizontal-alignment: right;
+                text: reply.filtered ? "Снять фильтр и открыть" : "Открыть"; color: Theme.accent; font-size: 11px;
+            }
+            Text {
+                x: 26px; y: 28px; width: parent.width - 38px; height: 36px;
+                text: reply.preview; color: Theme.secondary; font-size: 12px; wrap: word-wrap; overflow: elide;
+            }
+            touch := TouchArea { mouse-cursor: pointer; clicked => { root.open-reply(reply.record-id); } }
+        }
+    }
+}
+
+// Recreate the native picker when its document/panel context changes. Two
+// mutually exclusive slots keep an open popup from migrating to another tab.
+component AuthorFilter inherits Rectangle {
+    in property <[string]> choices;
+    in-out property <int> choice-index;
+    in property <bool> slot;
+    callback chosen(int);
+    callback focused(bool);
+    if root.slot : ComboBox {
+        width: parent.width; height: parent.height; min-width: 0px;
+        model: root.choices; current-index <=> root.choice-index;
+        enabled: root.choices.length > 1;
+        accessible-label: "Фильтр комментариев по автору";
+        changed has-focus => { root.focused(self.has-focus); }
+        selected(value) => { root.chosen(self.current-index); }
+    }
+    if !root.slot : ComboBox {
+        width: parent.width; height: parent.height; min-width: 0px;
+        model: root.choices; current-index <=> root.choice-index;
+        enabled: root.choices.length > 1;
+        accessible-label: "Фильтр комментариев по автору";
+        changed has-focus => { root.focused(self.has-focus); }
+        selected(value) => { root.chosen(self.current-index); }
+    }
+}
+
+export component AppWindow inherits Window {
+    in-out property <bool> settings-open;
+    in-out property <bool> settings-remember-window;
+    in-out property <bool> settings-restore-tabs;
+    in-out property <int> settings-zoom;
+    in-out property <string> settings-percent;
+    in-out property <bool> settings-navigation;
+    in-out property <bool> settings-outline;
+    in-out property <bool> settings-inspector;
+    in-out property <bool> settings-comments;
+    in property <bool> settings-valid: true;
+    in property <bool> settings-attention;
+    in property <string> settings-notice;
+    callback open-settings();
+    callback settings-validate();
+    callback settings-defaults();
+    callback settings-finish(bool);
+    callback focus-settings-cancel();
+    focus-settings-cancel => { preferences-panel.focus-cancel(); }
+    callback step-settings-focus(bool);
+    step-settings-focus(backwards) => { preferences-panel.step-focus(backwards); }
+    out property <bool> desk-open: Desk.opened;
+    title: "Digamma";
+    icon: Theme.brand;
+    no-frame: true;
+    resize-border-width: root.maximized || root.reading-fullscreen ? 0px : 6px;
+    preferred-width: 1120px;
+    min-width: 640px;
+    min-height: 400px;
+    in property <bool> saved-dark;
+    in property <int> saved-accent;
+    in property <int> saved-tab-size: 2;
+    in-out property <int> settings-tab-size;
+    private property <int> density: root.settings-open ? root.settings-tab-size : root.saved-tab-size;
+    in-out property <bool> settings-dark;
+    in-out property <int> settings-accent;
+    private property <bool> use-dark: root.settings-open ? root.settings-dark : root.saved-dark;
+    private property <int> use-accent: root.settings-open ? root.settings-accent : root.saved-accent;
+    function apply-appearance() {
+        Theme.dark = root.use-dark;
+        Theme.tint = root.use-accent;
+        Palette.color-scheme = root.use-dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    changed use-dark => { root.apply-appearance(); }
+    changed use-accent => { root.apply-appearance(); }
+    init => { root.apply-appearance(); }
+    preferred-height: 830px;
+    background: Theme.frame;
+
+    // Rust updates this after a resize. Keeping it as input avoids a cycle
+    // through the Window's automatically calculated minimum layout width.
+    in property <bool> compact;
+    out property <float> layout-width: root.width / 1px;
+    out property <float> layout-height: root.height / 1px;
+    out property <length> navigation-width: thumbnail-panel.width;
+    out property <length> inspector-width: inspector-panel.width;
+    out property <length> inspector-body-height: inspector-panel.height;
+    in-out property <length> inspector-scroll-y <=> inspector-shell.content-y;
+    out property <length> inspector-scroll-limit: max(0px, inspector-shell.content-height - inspector-shell.visible-height);
+    property <length> comment-detail-height: 220px;
+    out property <length> inspector-detail-reveal: min(root.inspector-scroll-limit, inspector-shell.content-height - root.comment-detail-height);
+    // Keep room for the plus button and a 62px caption drag area.
+    private property <length> tab-room: max(0px, actions.x - tab-strip.x - 98px);
+    private property <int> tab-slots: max(1, min(root.tabs.length, floor(root.tab-room / 112px)));
+    private property <length> tab-step: min(root.compact ? 164px : 219px, root.tab-room / root.tab-slots);
+    private property <bool> narrow-tabs: root.tab-step < 136px;
+    in property <[TabRow]> tabs;
+    in property <int> active-tab: -1;
+    in-out property <string> status-text: "Откройте PDF или DjVu кнопкой или перетащите файл из Проводника.";
+    in property <string> open-timing;
+    in property <string> render-notice;
+    in property <string> open-error;
+    in-out property <[PdfPageRow]> pages;
+    in-out property <int> current-page: 0;
+    in-out property <int> page-count: 0;
+    in-out property <string> page-input: "";
+    in-out property <bool> has-document: false;
+    in property <[DjNote]> dj-notes;
+    in property <string> dj-status;
+    callback dj-action(int,int);
+    in property <bool> is-djvu: false;
+    in-out property <bool> busy: false;
+    in property <[PagePlacement]> placements;
+    in property <int> first-visible;
+    in property <int> visible-count;
+    in property <int> zoom-percent: 100;
+    in property <ZoomMode> zoom-mode: ZoomMode.manual;
+    in property <length> document-width;
+    in property <length> document-height;
+    out property <length> viewer-width: document-view.visible-width;
+    out property <length> viewer-height: document-view.visible-height;
+    in-out property <length> scroll-y <=> document-view.content-y;
+    in-out property <length> scroll-x <=> document-view.content-x;
+    in property <bool> search-open;
+    in-out property <string> search-query;
+    in property <string> search-status;
+    in property <string> search-counter;
+    in property <string> search-snippet;
+    in property <bool> search-has-results;
+    in property <int> selected-search-hit: -1;
+    out property <bool> search-input-focused: root.search-open && search-input.has-focus;
+    out property <bool> viewer-focused: selection-focus.has-focus;
+    in-out property <bool> tools-open: true;
+    in-out property <int> active-tool;
+    in-out property <bool> palette-open;
+    in-out property <int> pen-width: 2;
+    in property <int> pen-color;
+    in property <color> pen-sample;
+    in property <bool> tool-available;
+    in property <string> mark-label;
+    in property <image> drawing-overlay;
+    in property <bool> drawing-now;
+    private property <image> blank-stamp;
+    in-out property <image> stamp-image;
+    in-out property <int> stamp-request;
+    in property <length> stamp-x;
+    in property <length> stamp-y;
+    in property <length> stamp-w;
+    in property <length> stamp-h;
+    changed active-tool => {
+        if root.active-tool != 12 {
+            root.stamp-image = root.blank-stamp;
+            root.stamp-request += 1;
+        }
+    }
+    callback tool-select(int);
+    callback pen-pick(int);
+    function reset-tools() { root.palette-open = false; root.active-tool = 0; }
+    changed tools-open => { if !root.tools-open {root.reset-tools();} }
+    changed reading-fullscreen => {root.reset-tools();}
+    changed recent-open => {root.reset-tools();}
+    in-out property <bool> context-open;
+    in property <float> context-x;
+    in property <float> context-y;
+    in property <bool> context-can-copy;
+    in property <bool> context-can-paste;
+    in property <bool> context-can-select;
+    in property <bool> context-can-ocr;
+    in property <bool> context-has-ocr;
+    in property <bool> context-registered;
+    in property <bool> context-multi-page;
+    callback save-djvu-text();
+    in property <bool> context-page-ocr;
+    in property <bool> djvu-saving;
+    in property <bool> ocr-busy;
+    callback stop-ocr();
+    private property <bool> link-ready: false;
+    private property <bool> link-hovered: root.over-link && selection-area.has-hover && !root.context-open && !selection-area.pressed;
+    changed link-hovered => { root.link-ready = false; }
+    Timer {
+        interval: 500ms;
+        running: root.link-hovered && !root.link-ready;
+        triggered => { root.link-ready = root.link-hovered; }
+    }
+    in-out property <int> ocr-language: 0;
+    in-out property <string> ocr-notice;
+    Timer {
+        interval: 6500ms;
+        running: root.ocr-notice != "" && !root.ocr-busy && !root.djvu-saving;
+        triggered => { root.ocr-notice = ""; }
+    }
+    in property <bool> context-can-mark;
+    in property <bool> context-can-comment;
+    callback context-request(float,float);
+    callback context-action(int);
+    in property <bool> note-open;
+    in property <bool> delete-note-open;
+    in property <string> delete-note-text;
+    callback delete-note-finish(bool);
+    callback focus-delete-cancel();
+    callback focus-delete-preview();
+    callback step-delete-focus();
+    out property <bool> delete-preview-focused: delete-preview.has-focus;
+    focus-delete-cancel => { delete-cancel.focus(); }
+    focus-delete-preview => { delete-preview.focus(); }
+    step-delete-focus => { if delete-preview.has-focus { delete-cancel.focus(); } else { delete-preview.focus(); } }
+    in property <bool> note-editing;
+    in property <string> note-reply-label;
+    in property <int> reply-page;
+    in property <bool> reply-manual;
+    in property <float> reply-x;
+    in property <float> reply-y;
+    callback place-reply(bool,float,float);
+    in property <bool> revise-reply-available;
+    callback revise-reply();
+    in property <bool> note-can-prepare;
+    in property <bool> note-busy;
+    in property <bool> note-is-highlight;
+    in-out property <string> note-author;
+    in-out property <string> note-contents;
+    in-out property <string> note-offset-x;
+    in-out property <string> note-offset-y;
+    in-out property <bool> note-by-author;
+    in-out property <int> note-color-index;
+    in property <color> note-color-sample;
+    in property <string> note-notice;
+    in property <bool> note-warning;
+    callback note-change(int,string);
+    callback note-palette(int,bool);
+    callback note-finish(bool);
+    callback focus-note();
+    focus-note => { note-body.focus(); }
+    out property <bool> text-input-focused: root.search-input-focused || (root.has-document && (page-input-field.has-focus || editor-panel.input-focused || (block-box.visible && block-box.focused)));
+    in property <int> edit-tool;
+    in property <[PdfInk]> block-runs;
+    in property <bool> block-proof;
+    in property <image> block-clean;
+    in property <string> block-key;
+    in property <float> block-depth;
+    callback block-pick(float,float) -> int;
+    in property <string> block-family: "Arial";
+    in property <int> block-weight: 400;
+    in property <bool> block-italic;
+    in property <float> block-hit-x;
+    in property <float> block-hit-y;
+    in property <int> block-bytes;
+    in property <bool> edit-background-visible;
+    in property <bool> edit-changed;
+    in property <float> block-scale: 1;
+    in property <float> block-size: 12;
+    in property <SelectionRect> block-screen;
+    callback edit-tool-select(int);
+    callback edit-block-drag(float,float,float);
+    in property <bool> edit-open;
+    in property <bool> edit-busy;
+    in property <bool> edit-dirty;
+    in property <bool> edit-can-save;
+    in property <bool> edit-has-object;
+    in property <bool> edit-text-available;
+    in property <bool> edit-mode-available: true;
+    in property <bool> edit-has-issue;
+    in property <length> edit-panel-limit: 224px;
+    in property <string> edit-assessment;
+    in property <bool> edit-can-preview;
+    in property <bool> edit-can-apply;
+    in property <bool> edit-has-candidate;
+    in property <bool> edit-removing-annotation;
+    in property <bool> edit-can-undo;
+    in property <bool> edit-can-redo;
+    in property <int> edit-undo-steps;
+    in property <int> edit-redo-steps;
+    in-out property <string> edit-replacement;
+    in property <[string]> edit-fonts;
+    in-out property <int> edit-font-index;
+    in-out property <string> edit-font-size;
+    in-out property <string> edit-color-text;
+    in-out property <string> edit-offset-x;
+    in-out property <string> edit-offset-y;
+    in-out property <int> edit-color-index;
+    in property <color> edit-color-sample;
+    out property <bool> edit-font-focused: editor-panel.font-picker-focused;
+    in property <string> edit-status;
+    in property <int> edit-object-page: -1;
+    in property <SelectionRect> edit-object-rect;
+    in property <bool> edit-preview-visible;
+    in property <image> edit-preview-bitmap;
+    in property <int> edit-preview-page: -1;
+    in-out property <bool> recovery-open;
+    in-out property <bool> recovery-delete-confirm;
+    in-out property <int> recovery-index;
+    in property <[string]> recovery-items;
+    in property <int> recovery-count;
+    in property <bool> recovery-busy;
+    in property <bool> recovery-available;
+    in property <bool> recovery-attention;
+    in property <string> recovery-details;
+    in property <string> recovery-notice;
+    in property <string> recovery-checkpoint-notice;
+    in property <string> confirm-close-title: "Закрыть без сохранения?";
+    in property <string> confirm-close-action: "Закрыть без сохранения";
+    callback open-recovery();
+    callback recovery-select(int);
+    callback recovery-close();
+    callback recovery-restore();
+    callback recovery-erase();
+    callback recovery-retry();
+    callback focus-recovery-cancel();
+    focus-recovery-cancel => { recovery-panel.focus-cancel(); }
+    callback step-recovery-focus(bool);
+    step-recovery-focus(backwards) => { recovery-panel.step-focus(backwards); }
+    in-out property <bool> confirm-close-open;
+    in property <string> confirm-close-text;
+    in property <bool> has-selection;
+    in property <bool> selection-copying;
+    in property <string> selection-notice;
+    in property <bool> thumbnails-open;
+    in property <int> thumbnail-first-visible;
+    in property <int> thumbnail-visible-count;
+    in property <length> thumbnail-row-height: 220px;
+    in-out property <length> thumbnail-scroll-y <=> thumbnail-view.content-y;
+    out property <length> thumbnail-view-height: thumbnail-view.visible-height;
+    in property <bool> outline-mode;
+    in property <[OutlineRow]> outline-rows;
+    in property <int> outline-first-visible;
+    in property <int> outline-total-rows;
+    in property <length> outline-row-height: 40px;
+    in property <string> outline-status;
+    in-out property <length> outline-scroll-y <=> outline-view.content-y;
+    out property <length> outline-view-height: outline-view.visible-height;
+    in property <bool> inspector-open;
+    in property <bool> inspector-comments;
+    in property <string> inspector-status;
+    in property <[PropertyRow]> property-rows;
+    in property <length> property-content-height;
+    in-out property <length> property-scroll-y <=> property-view.content-y;
+    in property <[CommentRow]> comment-rows;
+    in property <int> comment-first;
+    in property <int> comment-count;
+    in property <length> comment-row-height: 116px;
+    in-out property <length> comment-scroll-y <=> comment-view.content-y;
+    out property <length> comment-view-height: comment-view.visible-height;
+    in property <bool> comment-selected;
+    in property <bool> comment-can-edit;
+    in property <bool> comment-reply-available;
+    in property <bool> comment-can-reply;
+    in property <bool> comment-linked;
+    in property <bool> comment-parent-available;
+    in property <bool> comment-parent-filtered;
+    in property <int> reply-count;
+    in property <bool> reply-list-open;
+    in property <[ReplyRow]> reply-rows;
+    in property <bool> comment-has-text;
+    in property <string> comment-detail;
+    in property <color> comment-author-color: #677381;
+    in property <[string]> author-choices;
+    in-out property <int> author-choice-index: 0;
+    in-out property <bool> author-filter-has-focus: false;
+    in property <bool> author-filter-slot: false;
+    out property <bool> author-filter-focused: root.inspector-open && root.inspector-comments && !root.is-djvu && root.author-filter-has-focus;
+    in-out property <length> detail-scroll-y <=> detail-view.content-y;
+
+    callback choose-file();
+    callback new-markdown();
+    in property <[ProjectEntry]> project-files;
+    in property <string> project-title;
+    in property <string> project-active;
+    in property <bool> project-member;
+    private property <bool> show-project: root.project-member && root.project-open && root.md-token != "" && !root.reading-fullscreen;
+    in property <int> project-epoch;
+    in-out property <bool> project-open;
+    in property <string> project-status;
+    callback md-project(int);
+    private property <length> project-width: root.show-project && root.width >= 970px ? min(284px, root.width * 0.245) : 0px;
+    in property <[string]> md-fonts;
+    in property <int> md-read-size: 16;
+    in-out property <int> settings-read-size: 4;
+    in property <string> md-read-font;
+    in property <int> md-edit-size: 16;
+    in-out property <int> settings-edit-size: 4;
+    in property <string> md-edit-font;
+    in-out property <int> settings-read-font;
+    in-out property <int> settings-edit-font;
+    callback copy-about() -> bool;
+    in property <string> author-mail;
+    in property <[MarkdownTab]> md-tabs;
+    in property <string> md-token;
+    in property <bool> md-editing;
+    callback md-save(bool);
+    callback md-toggle();
+    in property <length> md-pointer-x;
+    in property <length> md-pointer;
+    in property <bool> md-pressed;
+    in-out property <bool> md-menu-hot;
+    in-out property <bool> md-menu-open;
+    in-out property <int> md-menu-request;
+    in-out property <int> md-menu-key;
+    in-out property <int> md-menu-dismiss;
+    in property <bool> md-shift;
+    pure callback md-load-photo(string,string) -> [PhotoView];
+    callback md-insert-photo(string,bool,int,int) -> bool;
+    callback md-pick-photo(string) -> string;
+    callback md-replace-photo(string,int,int,NotePhoto,string,string,string,bool) -> string;
+    in-out property <bool> md-photo-open;
+    private property <NotePhoto> selected-photo;
+    private property <string> photo-base;
+    private property <int> photo-row;
+    private property <int> photo-col;
+    pure callback md-science(string,string,float,int,float,string,int,float) -> SciencePreview;
+    pure callback md-math-hit(SciencePart,float,string,float) -> int;
+    pure callback md-styles(string) -> [InkRun];
+    callback md-refs(string,int);
+    in property <bool> md-control;
+    callback md-link(string, string);
+    callback md-action(string, string, int, int, string, int, int);
+    callback md-input(string, string);
+    callback show-recent();
+    callback open-recent(string);
+    callback forget-recent(string);
+    callback focus-recent();
+    in-out property <bool> recent-open;
+    in-out property <string> recent-error;
+    in property <[RecentFile]> recent-files;
+    focus-recent => { recents.focus-start(); }
+    callback edit-mode(bool);
+    callback edit-change(string);
+    callback edit-preview();
+    callback edit-apply();
+    callback edit-cancel();
+    callback edit-copy-diagnostics();
+    callback edit-escape();
+    callback edit-history(bool);
+    callback edit-save();
+    callback edit-font(int);
+    callback edit-size(string);
+    callback edit-position(int, string);
+    callback edit-comment();
+    callback reply-comment();
+    callback remove-comment();
+    callback edit-color(string);
+    callback edit-color-preset(int);
+    callback confirm-close(bool);
+    callback focus-edit-field();
+    focus-edit-field => {
+        if root.edit-tool != 0 { block-box.start(); }
+        else { editor-panel.focus-field(); }
+    }
+    callback focus-close-cancel();
+    focus-close-cancel => { close-cancel.focus(); }
+    callback focus-close-discard();
+    focus-close-discard => { close-discard.focus(); }
+    callback step-close-focus();
+    step-close-focus => { if close-discard.has-focus { close-cancel.focus(); } else { close-discard.focus(); } }
+    out property <bool> close-discard-focused: close-discard.has-focus;
+    callback close-file();
+    callback close-tab(int);
+    callback select-tab(int);
+    callback go-to-page(string);
+    callback history-step(bool);
+    in property <bool> smooth-scan;
+    callback toggle-smoothing();
+    callback change-zoom(int);
+    callback fit-zoom(ZoomMode);
+    callback open-search();
+    callback close-search();
+    callback change-search(string);
+    callback navigate-search(bool);
+    callback select-search-hit(int);
+    callback selection-pointer(int, float, float);
+    callback page-hover(float, float);
+    // Last pointer position over the page viewport, stored by Rust so the text
+    // cursor can refresh when a page layout arrives after the mouse has stopped.
+    in-out property <float> hover-x;
+    in-out property <float> hover-y;
+    callback external-answer(bool);
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <bool> over-link;
+    in property <bool> hover-text;
+    in property <string> external-link;
+    callback copy-selection();
+    callback clear-selection();
+    callback edit-shortcut(int);
+    callback toggle-thumbnails();
+    callback use-thumbnail(int);
+    callback manage-pages(bool);
+    callback move-thumbnail(int,int);
+    in property <[int]> thumbnail-order;
+    private property <int> thumb-source: -1;
+    private property <length> thumb-start;
+    private property <length> thumb-y;
+    private property <bool> thumb-inside;
+    out property <bool> thumbnail-dragging: thumb-armed;
+    private property <bool> thumb-armed;
+    private property <int> thumb-gap: clamp(round((thumb-y - thumbnail-view.content-y) / thumbnail-row-height),0,page-count);
+    private property <bool> valid-gap: thumb-armed && thumb-inside && thumb-gap != thumb-source && thumb-gap != thumb-source + 1;
+    pure function original-page(slot: int) -> int {
+        return root.thumbnail-order.length == root.page-count ? root.thumbnail-order[slot] : slot;
+    }
+    public function cancel-thumbnail-drag() {
+        root.thumb-source = -1;
+        root.thumb-armed = false;
+    }
+    Timer {
+        interval: 30ms;
+        running: root.thumb-armed && root.thumb-inside;
+        triggered => {
+            if root.thumb-y < 32px || root.thumb-y > thumbnail-view.visible-height - 32px {
+                thumbnail-view.content-y = clamp(thumbnail-view.content-y + (root.thumb-y < 32px ? 14px : -14px),
+                    min(0px, thumbnail-view.visible-height - thumbnail-view.content-height), 0px);
+            }
+        }
+    }
+    callback output-page(int);
+    callback open-outline();
+    callback close-navigation();
+    callback toggle-outline(int);
+    callback use-outline(int);
+    callback toggle-inspector();
+    callback inspector-mode(bool);
+    callback close-inspector();
+    callback refresh-inspector();
+    callback use-comment(int, CommentTarget);
+    callback show-replies(bool);
+    callback choose-author(int);
+    callback copy-inspector();
+    callback focus-document();
+    focus-document => { selection-focus.focus(); }
+    edit-shortcut(action) => {
+        if search-input.has-focus {
+            if action == 0 { search-input.copy(); }
+            if action == 1 { search-input.paste(); }
+            if action == 2 { search-input.cut(); }
+            if action == 3 { search-input.select-all(); }
+        } else if block-box.visible && block-box.focused {
+            block-box.shortcut(action);
+        } else if editor-panel.input-focused {
+            editor-panel.field-action(action);
+        } else if page-input-field.has-focus {
+            if action == 0 { page-input-field.copy(); }
+            if action == 1 { page-input-field.paste(); }
+            if action == 2 { page-input-field.cut(); }
+            if action == 3 { page-input-field.select-all(); }
+        }
+    }
+    callback focus-search-input();
+    callback leave-search-input();
+    focus-search-input => { search-input.focus(); search-input.select-all(); }
+    leave-search-input => { selection-focus.focus(); }
+
+    function reveal-active-tab() {
+        if root.active-tab >= 0 {
+            let last-offset = max(0px, root.tabs.length * root.tab-step - tab-strip.visible-width);
+            tab-strip.content-x = -min(last-offset, clamp(-tab-strip.content-x,
+                max(0px, (root.active-tab + 1) * root.tab-step - tab-strip.visible-width),
+                root.active-tab * root.tab-step));
+        } else {
+            tab-strip.content-x = 0px;
+        }
+    }
+    changed active-tab => { root.reset-tools(); root.reveal-active-tab(); }
+    changed tab-step => { root.hovered-tab = -1; root.reveal-active-tab(); }
+
+    in-out property <bool> tab-menu-open;
+    private property <int> menu-index: -1;
+    private property <length> menu-left;
+    callback show-tab-menu(int);
+    // Tab index or -1 for the active document; 0 shows the file, 1 opens a terminal.
+    callback file-action(int, int);
+    callback move-tab(int, int);
+    show-tab-menu(i) => {
+        if i >= 0 && i < root.tabs.length && !root.reading-fullscreen {
+            root.context-open = false; root.app-menu-open = false;
+            root.menu-index = i;
+            root.hovered-tab = -1;
+            root.menu-left = tab-strip.x + i * root.tab-step + tab-strip.content-x;
+            root.tab-menu-open = true;
+            tab-actions.start();
+        }
+    }
+
+    // Winit tracks the pointer while it crosses the tab strip's scroll viewport.
+    in-out property <int> drag-index: -1;
+    private property <length> drag-start;
+    private property <length> drag-x;
+    private property <bool> drag-armed;
+    private property <bool> tab-held;
+    Timer {
+        interval: 2000ms;
+        running: root.drag-index >= 0 && !root.tab-held;
+        triggered => {
+            root.tab-held = true;
+            if root.drag-in-row && abs(root.drag-x - root.drag-start) > 5px {
+                root.drag-armed = true;
+                root.hovered-tab = -1;
+            }
+        }
+    }
+    private property <bool> drag-in-row;
+    private property <int> drag-target: clamp(floor((root.drag-x - tab-strip.content-x) / max(1px, root.tab-step)), 0, max(0, root.tabs.length - 1));
+    callback drag-motion(float, float);
+    callback finish-tab-drag();
+    drag-motion(x, y) => {
+        root.drag-x = x * 1px - tab-strip.x;
+        root.drag-in-row = y >= 0 && y <= root.top / 1px + 8 && root.drag-x >= -12px && root.drag-x < tab-strip.width + 12px;
+        if root.tab-held && abs(root.drag-x - root.drag-start) > 5px { root.drag-armed = true; root.hovered-tab = -1; }
+    }
+    finish-tab-drag => {
+        let from = root.drag-index;
+        let to = root.drag-target;
+        root.drag-index = -1;
+        if root.drag-armed && root.drag-in-row && from != to { root.move-tab(from, to); }
+    }
+    Timer {
+        interval: 35ms;
+        running: root.drag-index >= 0 && root.drag-armed && root.drag-in-row;
+        triggered => {
+            if root.drag-x < 24px || root.drag-x > tab-strip.width - 24px {
+                tab-strip.content-x = clamp(tab-strip.content-x + (root.drag-x < 24px ? 12px : -12px),
+                    min(0px, tab-strip.visible-width - tab-strip.content-width), 0px);
+            }
+        }
+    }
+    in-out property <bool> reading-fullscreen <=> root.full-screen;
+    callback toggle-reading();
+    toggle-reading => {
+        if root.reading-fullscreen || (root.has-document && !root.edit-open) || (root.md-token != "" && !root.md-editing) {
+            root.context-open = false;
+            root.drag-index = -1;
+            root.hovered-tab = -1;
+            root.reading-fullscreen = !root.reading-fullscreen;
+            root.focus-document();
+        }
+    }
+    changed md-editing => { if root.md-editing { root.reading-fullscreen = false; } }
+    changed md-token => { root.md-photo-open = false; if root.md-token == "" { root.reading-fullscreen = false; root.md-menu-hot = false; root.md-menu-open = false; } }
+    changed edit-open => { if root.edit-open { root.reading-fullscreen = false; } }
+    changed has-document => { if !root.has-document { root.reading-fullscreen = false; } }
+    private property <bool> diagnostics;
+    in-out property <bool> app-menu-open;
+    in-out property <bool> about-open;
+    in property <string> app-version;
+    in property <string> app-license;
+    in property <[LibraryInfo]> libraries;
+    callback toggle-app-menu();
+    callback title-press(float,float);
+    callback restore-drag(float,float,float,float);
+    callback dismiss-shell();
+    callback step-app-menu(bool);
+    callback scroll-about(int);
+    step-app-menu(back) => { if root.tab-menu-open { tab-actions.step(back); } else { app-menu.step(back); } }
+    scroll-about(steps) => { about.scroll(steps); }
+    toggle-app-menu => {
+        root.recent-open = false;
+        if root.app-menu-open { root.dismiss-shell(); } else {
+            root.context-open = false;
+            root.hovered-tab = -1;
+            root.app-menu-open = true;
+            app-menu.focus-start();
+        }
+    }
+    dismiss-shell => {
+        root.app-menu-open = false; root.tab-menu-open = false; root.about-open = false;
+        root.focus-document();
+    }
+    private property <int> hovered-tab: -1;
+    in property <bool> status-alert;
+    in property <bool> edit-notification;
+    private property <length> inset: root.reading-fullscreen ? 0px : root.compact ? 7px : 10px;
+    private property <length> top: root.reading-fullscreen ? 0px : [32px,36px,40px,48px,56px][root.density];
+    private property <bool> small: root.width < 850px;
+    private property <bool> pdf-copy-visible: !root.is-djvu && (root.edit-dirty || root.edit-can-save || (root.edit-open && root.edit-changed));
+    private property <bool> compact-book-tools: root.small || (root.width < 1060px
+        && (root.pdf-copy-visible || (root.is-djvu && root.context-has-ocr)));
+
+    // Horizontal tabs share a single scroll origin with reveal-active-tab().
+    Rectangle {
+        x: 0px; y: 0px; height: root.top; width: root.width; visible: !root.reading-fullscreen;
+        TouchArea {
+            private property <bool> pending-restore;
+            pointer-event(event) => {
+                // Slint sends PointerEventKind.move before moved. Keep the
+                // original press armed until the threshold or button release.
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    self.pending-restore = root.maximized;
+                    root.title-press(self.mouse-x / 1px, self.mouse-y / 1px);
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    self.pending-restore = false;
+                }
+            }
+            moved => {
+                if self.pending-restore && self.pressed && root.maximized
+                    && (abs(self.mouse-x - self.pressed-x) >= 4px || abs(self.mouse-y - self.pressed-y) >= 4px) {
+                    self.pending-restore = false;
+                    root.restore-drag(self.pressed-x / self.width, self.pressed-y / 1px,
+                                      self.mouse-x / 1px, self.mouse-y / 1px);
+                }
+            }
+        }
+        logo := Tool {
+            x: 9px; y: (parent.height - self.height)/2; width: 46px; height: min(40px,root.top);
+            icon: Theme.brand; icon-size: [18px,21px,24px,28px,32px][root.density]; original-icon: true;
+            active: root.app-menu-open; accessible-label: "Меню Digamma (F10)";
+            clicked => { root.toggle-app-menu(); }
+        }
+        if root.settings-attention || root.recovery-attention || root.recovery-count > 0 : Rectangle {
+            x: logo.x + (logo.width + logo.icon-size)/2 - 7px; y: max(1px,logo.y); width: 10px; height: 10px;
+            background: root.recovery-attention || root.settings-attention ? Theme.error : #e17337;
+            border-color: Theme.paper; border-width: 2px; border-radius: 6px;
+        }
+        if root.tabs.length == 0 : Text {
+            x: 59px; height: parent.height; vertical-alignment: center;
+            text: "Digamma"; font-weight: 700; font-size: 17px; color: Theme.title;
+        }
+        tab-strip := ScrollView {
+            x: 62px;
+            y: (root.top - self.height)/2; height: min(40px,max(0px,root.top - 4px));
+            width: min(root.tabs.length * root.tab-step, root.tab-room);
+            vertical-scrollbar-policy: always-off;
+            horizontal-scrollbar-policy: as-needed;
+            content-width: max(self.visible-width, root.tabs.length * root.tab-step);
+            content-height: self.visible-height;
+            changed visible-width => { root.hovered-tab = -1; root.reveal-active-tab(); }
+            changed content-width => { root.hovered-tab = -1; root.reveal-active-tab(); }
+            accessible-role: tab-list;
+            for entry[index] in root.tabs : Rectangle {
+                x: index * root.tab-step; y: 2px;
+                width: root.tab-step - 5px; height: max(0px,tab-strip.visible-height - 4px);
+                border-radius: 11px;
+                background: entry.active && !root.recent-open ? Theme.paper : select-area.has-hover || close-button.hovered ? Theme.tab-hover : Theme.inactive-tab;
+                if root.drag-index >= 0 && root.drag-armed && root.drag-in-row && index == root.drag-target : Rectangle {
+                    x: index > root.drag-index ? parent.width : 0px; y: 4px; height: parent.height - 8px; width: 3px; border-radius: 2px; background: Theme.accent;
+                }
+                animate background { duration: 130ms; }
+                accessible-role: tab;
+                accessible-label: entry.title;
+                accessible-item-selectable: true;
+                accessible-item-selected: entry.active;
+                accessible-action-default => { root.select-tab(index); }
+                Image {
+                    visible: !root.narrow-tabs && entry.symbol == "";
+                    x: 11px; y: (parent.height - self.height) / 2; width: 16px; height: 16px;
+                    source: @image-url("icons/file.svg"); colorize: entry.active ? Theme.accent : Theme.secondary;
+                }
+                if !root.narrow-tabs && entry.symbol != "" : Text {
+                    x: 10px; width: 18px; text: entry.symbol; color: Theme.accent;
+                    vertical-alignment: center; horizontal-alignment: center; font-size: 16px;
+                }
+                if entry.dirty : Rectangle {
+                    x: root.narrow-tabs ? 6px : 21px; y: parent.height / 2 - 10px;
+                    width: 9px; height: 9px; border-radius: 5px;
+                    background: #d65b31; border-width: 1px; border-color: Theme.paper;
+                }
+                tab-label := Text {
+                    x: root.narrow-tabs ? (entry.dirty ? 17px : 10px) : 34px;
+                    width: max(0px, parent.width - self.x - 32px); height: parent.height;
+                    text: entry.title; font-size: 13px; font-weight: entry.active ? 600 : 400;
+                    color: entry.active ? Theme.title : Theme.text;
+                    vertical-alignment: center; overflow: elide;
+                }
+                select-area := TouchArea {
+                    width: parent.width - 31px; mouse-cursor: pointer;
+                    changed has-hover => {
+                        if self.has-hover && tab-label.preferred-width > tab-label.width {
+                            root.hovered-tab = index;
+                        } else if root.hovered-tab == index {
+                            root.hovered-tab = -1;
+                        }
+                    }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.middle {
+                            root.drag-index = -1; root.hovered-tab = -1; root.close-tab(index);
+                        }
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                            root.drag-index = -1;
+                            root.show-tab-menu(index);
+                        }
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                            root.drag-start = index * root.tab-step + tab-strip.content-x + self.mouse-x;
+                            root.drag-x = root.drag-start;
+                            root.tab-held = false;
+                            root.drag-in-row = true;
+                            root.drag-armed = false;
+                            root.drag-index = index;
+                        }
+                    }
+                    clicked => { if !root.drag-armed && !root.tab-menu-open { root.select-tab(index); } }
+                }
+                close-button := Tool {
+                    x: parent.width - 31px; y: (parent.height - self.height) / 2;
+                    width: 26px; height: 26px; icon: @image-url("icons/close.svg"); icon-size: 14px;
+                    accessible-label: "Закрыть вкладку " + entry.title;
+                    middle-clicked => { root.hovered-tab = -1; root.close-tab(index); }
+                    clicked => { root.hovered-tab = -1; root.close-tab(index); }
+                }
+            }
+        }
+        open-more := Tool {
+            x: root.tabs.length > 0 ? tab-strip.x + tab-strip.width + 2px : 160px; y: (root.top - self.height)/2;
+            active: root.recent-open;
+            height: 34px; width: 34px; icon: root.recent-open ? @image-url("icons/history.svg") : @image-url("icons/plus.svg"); icon-size: 19px;
+            accessible-label: "Недавние файлы (Ctrl+T)"; clicked => { root.show-recent(); }
+        }
+    }
+
+    Rectangle {
+        x: root.inset; y: root.top;
+        width: root.width - 2 * self.x; height: root.height - self.y - root.inset;
+        background: Theme.paper; border-radius: root.reading-fullscreen ? 0px : 15px; clip: true;
+    VerticalLayout {
+        spacing: 0px;
+        Rectangle {
+            visible: root.has-document && !root.reading-fullscreen;
+            height: self.visible ? Theme.toolbar-height : 0px;
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 12px;
+                spacing: root.small ? 3px : 6px; cross-axis-alignment: center;
+                if root.pdf-copy-visible : Button {
+                    icon: @image-url("icons/menu-save-as.svg"); primary: true;
+                    text: root.small ? "" : "Сохранить копию…";
+                    enabled: root.edit-can-save && !root.edit-busy;
+                    accessible-label: root.edit-open ? "Сохранить копию PDF (Ctrl+S)" : "Сохранить копию PDF (Ctrl+Shift+S)";
+                    clicked => { root.edit-save(); }
+                }
+                if root.is-djvu && root.context-has-ocr : Button {
+                    icon: @image-url("icons/menu-save-as.svg"); primary: true;
+                    text: root.small ? "" : root.width < 1190px ? "DjVu с текстом…" : "Сохранить DjVu с текстом…";
+                    enabled: !root.ocr-busy && !root.djvu-saving;
+                    accessible-label: "Сохранить DjVu с текстом в отдельный файл";
+                    clicked => { root.save-djvu-text(); }
+                }
+                Tool {
+                    text: root.compact-book-tools ? "" : "Страницы"; icon: @image-url("icons/pages.svg"); active: root.thumbnails-open && !root.outline-mode;
+                    accessible-label: root.thumbnails-open && !root.outline-mode ? "Скрыть миниатюры страниц" : "Показать миниатюры страниц";
+                    clicked => { root.toggle-thumbnails(); }
+                }
+                Tool {
+                    text: root.width < 750px ? "" : "Оглавление"; icon: @image-url("icons/outline.svg"); active: root.thumbnails-open && root.outline-mode;
+                    accessible-label: root.thumbnails-open && root.outline-mode ? "Скрыть оглавление" : "Показать оглавление";
+                    clicked => { root.open-outline(); }
+                }
+                Divider { }
+                Text {
+                    horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: center;
+                    text: root.selection-notice; color: Theme.muted; font-size: 12px;
+                }
+                Tool {
+                    text: root.width > 1060px ? "Цитата" : ""; icon: @image-url("icons/menu-backlinks.svg");
+                    accessible-label: "Цитировать в заметке и открыть обратные ссылки";
+                    clicked => { Desk.action("section",1); }
+                }
+                if root.has-selection : CopyTool {
+                    small: root.compact-book-tools; enabled: !root.selection-copying;
+                    clicked => { root.copy-selection(); }
+                }
+                FindTool {
+                    small: root.compact-book-tools; active: root.search-open;
+                    clicked => { root.open-search(); }
+                }
+                Divider { }
+                if root.is-djvu : Tool {
+                    text: root.smooth-scan ? "Оригинал" : "Сглаживание";
+                    accessible-label: root.smooth-scan ? "Показать оригинал DjVu" : "Сглаживать скан DjVu";
+                    active: root.smooth-scan;
+                    clicked => { root.toggle-smoothing(); }
+                }
+                if root.is-djvu : Tool {
+                    text: root.compact-book-tools ? "" : "Пометки";
+                    icon: @image-url("icons/mark-annotate.svg");
+                    accessible-label: "Пометки DjVu"; active: root.inspector-open && root.inspector-comments;
+                    clicked => { if self.active {root.close-inspector();} else {root.inspector-mode(true);} }
+                }
+                if !root.is-djvu && !root.edit-open : Tool {
+                    text: root.width < 1000px ? "" : "Пометки";
+                    icon: @image-url("icons/mark-annotate.svg"); active: root.tools-open;
+                    accessible-label: root.tools-open ? "Скрыть панель пометок" : "Показать панель пометок";
+                    clicked => { root.tools-open = !root.tools-open; }
+                }
+                if !root.is-djvu : EditTool {
+                    format: "PDF"; active: root.edit-open;
+                    enabled: root.edit-open || (!root.edit-busy && root.edit-mode-available);
+                    accessible-label: root.edit-open ? "Вернуться к просмотру" : "Режим правки текста PDF";
+                    clicked => { root.reset-tools(); root.edit-mode(!root.edit-open); }
+                }
+                Tool {
+                    text: root.width < 750px ? "" : "Сведения"; icon: @image-url("icons/info.svg"); active: root.inspector-open;
+                    accessible-label: root.inspector-open ? "Скрыть свойства и комментарии" : "Показать свойства и комментарии";
+                    clicked => { root.toggle-inspector(); }
+                }
+            }
+        }
+        if root.has-document && !root.reading-fullscreen : Rectangle { height: 1px; background: Theme.line; }
+        if root.has-document && !root.reading-fullscreen && !root.edit-open && root.edit-notification : Rectangle {
+            height: 30px; background: Theme.search;
+            Text { x: 16px; width: parent.width - 32px - (root.edit-has-issue ? 190px : 0px);
+                height: parent.height; vertical-alignment: center;
+                color: root.edit-has-issue ? Theme.error : Theme.secondary; font-size: 12px; overflow: elide;
+                text: root.edit-status; }
+            if root.edit-has-issue : Button {
+                x: parent.width - self.width - 16px; y: (parent.height - self.height) / 2; height: 26px; width: 184px;
+                text: "Скопировать диагностику";
+                clicked => { root.edit-copy-diagnostics(); }
+            }
+        }
+        editor-panel := EditPanel {
+            tool: root.edit-tool; modified:root.edit-changed;
+            return-focus => { if block-box.visible {block-box.resume();} else {editor-panel.focus-field();} }
+            tool-select(i) => { root.edit-tool-select(i); }
+            visible: root.has-document && root.edit-open;
+            height: self.visible ? min(editor-panel.content-height, root.edit-panel-limit) : 0px;
+            compact: root.compact; editing: root.edit-open; djvu: root.is-djvu;
+            busy: root.edit-busy; dirty: root.edit-dirty; selected: root.edit-has-object;
+            text-available: root.edit-text-available; mode-available: root.edit-mode-available;
+            has-issue: root.edit-has-issue; assessment: root.edit-assessment;
+            can-preview: root.edit-can-preview; can-apply: root.edit-can-apply;
+            has-candidate: root.edit-has-candidate;
+            removing-annotation: root.edit-removing-annotation;
+            can-undo: root.edit-can-undo; can-redo: root.edit-can-redo;
+            undo-steps: root.edit-undo-steps; redo-steps: root.edit-redo-steps;
+            replacement <=> root.edit-replacement; notice: root.edit-status;
+            fonts:root.edit-fonts; font-index <=> root.edit-font-index; font-size-text <=> root.edit-font-size;
+            color-text <=> root.edit-color-text; color-index <=> root.edit-color-index; color-sample:root.edit-color-sample;
+            offset-x <=> root.edit-offset-x; offset-y <=> root.edit-offset-y;
+            mode(editing) => { root.edit-mode(editing); }
+            changed(text) => { root.edit-change(text); }
+            preview => { root.edit-preview(); }
+            apply => { root.edit-apply(); }
+            revisable: root.revise-reply-available;
+            revise => { root.revise-reply(); }
+            cancel => { root.edit-cancel(); }
+            copy-diagnostics => { root.edit-copy-diagnostics(); }
+            history(redo) => { root.edit-history(redo); }
+            font(index)=>{root.edit-font(index);}
+            size(value)=>{root.edit-size(value);}
+            changed-color(value)=>{root.edit-color(value);}
+            color-preset(index)=>{root.edit-color-preset(index);}
+            position(axis,value)=>{root.edit-position(axis,value);}
+        }
+
+        search-slot := Rectangle { height: root.search-open && root.md-token == "" ? Theme.find-height : 0px; }
+
+        Rectangle {
+            background: Theme.canvas;
+            vertical-stretch: 1;
+            thumbnail-panel := Rectangle {
+                x: 0px; y: 0px;
+                visible: root.has-document && !root.reading-fullscreen && root.thumbnails-open;
+                width: !self.visible ? 0px : root.small ? (root.outline-mode ? 216px : 176px)
+                    : (root.outline-mode ? 260px : 204px);
+                height: parent.height;
+                background: Theme.panel;
+                clip: true;
+                Rectangle { x: parent.width - 1px; width: 1px; height: parent.height; background: Theme.line; }
+                Text {
+                    x: 16px; y: 0px; height: 42px; width: parent.width - 54px;
+                    text: root.outline-mode ? "Оглавление" : "Страницы"; font-size: 13px; font-weight: 600; color: Theme.secondary;
+                    vertical-alignment: center;
+                }
+                Button {
+                    x: parent.width - 36px; y: 7px; width: 28px; height: 28px;
+                    flat: true; icon: @image-url("icons/close.svg"); accessible-label: "Закрыть панель навигации";
+                    clicked => { root.close-navigation(); }
+                }
+                if !root.outline-mode && !root.is-djvu && root.thumbnail-order.length > 0 : HorizontalLayout {
+                    x: 8px; y: 42px; height: 30px; width: parent.width - 16px; spacing: 4px;
+                    Button { text: "Сохранить…"; primary: true; icon: @image-url("icons/save.svg");
+                        accessible-label: "Сохранить порядок страниц в копии"; clicked => { root.manage-pages(true); } }
+                    Button { width: 30px; icon: @image-url("icons/close.svg");
+                        accessible-label: "Сбросить порядок страниц"; clicked => { root.move-thumbnail(-1,-1); } }
+                }
+                if !root.outline-mode && !root.is-djvu && root.thumbnail-order.length == 0 : Button {
+                    x: 10px; y: 42px; height: 30px; width: parent.width - 20px;
+                    text: "Управление PDF"; icon: @image-url("icons/pages.svg"); active: true;
+                    accessible-label: "Управление PDF · объединение, разделение, порядок и защита";
+                    clicked => { root.manage-pages(false); }
+                }
+                thumbnail-view := ScrollView {
+                    visible: !root.outline-mode;
+                    y: root.is-djvu ? 42px : 78px; width: parent.width - 1px; height: max(0px, parent.height - self.y);
+                    horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: as-needed;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, root.page-count * root.thumbnail-row-height);
+                    for slot in root.thumbnail-visible-count : Rectangle {
+                        property <int> position-index: root.thumbnail-first-visible + slot;
+                        property <int> page-index: root.original-page(self.position-index);
+                        opacity: root.thumb-armed && root.thumb-source == self.position-index ? 0.45 : 1;
+                        property <PdfPageRow> page: root.pages[self.page-index];
+                        property <bool> current: root.current-page == self.page-index + 1;
+                        x: 12px; y: self.position-index * root.thumbnail-row-height + 6px;
+                        width: max(0px, thumbnail-view.visible-width - 24px);
+                        height: root.thumbnail-row-height - 12px;
+                        border-radius: 12px;
+                        background: self.current ? Theme.selected : thumb-touch.has-hover && floor((thumb-touch.mouse-y - thumbnail-view.content-y) / root.thumbnail-row-height) == self.position-index ? Theme.paper : transparent;
+                        border-width: self.current ? 2px : 0px;
+                        border-color: self.current ? Theme.accent : Theme.line;
+                        accessible-role: button;
+                        accessible-label: "Перейти на страницу " + page.number + (self.current ? " (текущая)" : "");
+                        accessible-action-default => { root.use-thumbnail(self.page-index); }
+                        preview := Rectangle {
+                            x: 12px; y: 10px; width: max(0px, parent.width - 24px); height: 164px;
+                            background: Theme.paper;
+                            border-width: 1px; border-color: Theme.line;
+                            if page.thumbnail-loaded : Image {
+                                source: page.thumbnail; width: parent.width; height: parent.height;
+                                image-fit: contain;
+                            }
+                            if !page.thumbnail-loaded : Text {
+                                text: page.thumbnail-error != "" ? "Нет превью" : "…";
+                                width: parent.width; height: parent.height;
+                                horizontal-alignment: center; vertical-alignment: center;
+                                font-size: 12px; color: Theme.muted;
+                            }
+                        }
+                        Text {
+                            y: preview.y + preview.height + 4px; width: parent.width; height: 26px;
+                            text: root.thumbnail-order.length > 0 ? (parent.position-index + 1) + "  ·  было " + page.number : "Стр. " + page.number; font-size: 12px;
+                            font-weight: parent.current ? 600 : 400; color: Theme.secondary;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                    if root.valid-gap : Rectangle {
+                        x: 6px; width: thumbnail-view.visible-width - 12px; height: 4px; border-radius: 2px;
+                        y: clamp(root.thumb-gap * root.thumbnail-row-height - 2px,0px,thumbnail-view.content-height - 4px);
+                        background: Theme.accent;
+                    }
+                    if root.thumb-armed && root.thumb-inside : Rectangle {
+                        x: 14px; width: thumbnail-view.visible-width - 28px; height: 28px; border-radius: 12px;
+                        y: clamp(root.thumb-y - 40px,0px,thumbnail-view.visible-height - 28px) - thumbnail-view.content-y;
+                        background: Theme.hint;
+                        Text { color: white; font-size: 12px; horizontal-alignment: center; vertical-alignment: center;
+                            text: "Стр. " + (root.original-page(root.thumb-source) + 1) + "  →  " + (root.thumb-gap > root.thumb-source ? root.thumb-gap : root.thumb-gap + 1); }
+                    }
+                    // One stable hit target survives recycling rows during edge scrolling.
+                    thumb-touch := TouchArea {
+                        y: -thumbnail-view.content-y; width: thumbnail-view.visible-width; height: thumbnail-view.visible-height;
+                        mouse-cursor: root.thumb-armed ? grabbing : pointer;
+                        property <bool> inside: self.mouse-x >= 0px && self.mouse-x < self.width && self.mouse-y >= 0px && self.mouse-y < self.height;
+                        property <int> slot-at-pointer: floor((self.mouse-y - thumbnail-view.content-y) / root.thumbnail-row-height);
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left && self.slot-at-pointer >= 0 && self.slot-at-pointer < root.page-count {
+                                root.thumb-start = self.mouse-y;
+                                root.thumb-y = self.mouse-y;
+                                root.thumb-source = self.slot-at-pointer;
+                                root.thumb-inside = true;
+                            }
+                            if e.kind == PointerEventKind.cancel { root.cancel-thumbnail-drag(); }
+                            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.thumb-source >= 0 {
+                                root.thumb-y = self.mouse-y;
+                                root.thumb-inside = self.inside;
+                                let from = root.thumb-source;
+                                let gap = root.thumb-gap;
+                                let move-it = root.valid-gap;
+                                let navigate = !root.thumb-armed && self.inside && self.slot-at-pointer == from;
+                                root.cancel-thumbnail-drag();
+                                if move-it { root.move-thumbnail(from,gap); }
+                                else if navigate { root.use-thumbnail(root.original-page(from)); }
+                            }
+                        }
+                        moved => {
+                            if root.thumb-source >= 0 && !root.is-djvu && root.page-count > 1 {
+                                root.thumb-y = self.mouse-y;
+                                root.thumb-inside = self.inside;
+                                if abs(root.thumb-y - root.thumb-start) > 5px { root.thumb-armed = true; }
+                            }
+                        }
+                    }
+                }
+                if root.outline-mode : Text {
+                    x: 12px; y: 42px; width: max(0px,parent.width - 24px); height: 40px;
+                    text: root.outline-status; font-size: 11px; color: Theme.muted;
+                    wrap: word-wrap; vertical-alignment: center;
+                }
+                outline-view := ScrollView {
+                    visible: root.outline-mode;
+                    x: 0px; y: 84px; width: parent.width - 1px; height: max(0px,parent.height - 84px);
+                    horizontal-scrollbar-policy: always-off; vertical-scrollbar-policy: as-needed;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height,root.outline-total-rows * root.outline-row-height);
+                    for entry[slot] in root.outline-rows : Rectangle {
+                        x: 4px; y: (root.outline-first-visible + slot) * root.outline-row-height;
+                        width: max(0px,outline-view.visible-width - 24px); height: root.outline-row-height;
+                        background: entry.selected ? Theme.selected : outline-touch.has-hover ? Theme.paper : transparent;
+                        border-radius: 4px;
+                        accessible-role: button;
+                        accessible-label: entry.title + (entry.page-label != "" ? ", страница " + entry.page-label : ", без перехода на страницу");
+                        accessible-action-default => { root.use-outline(entry.node-id); }
+                        if entry.selected : Rectangle { width: 2px; height: parent.height; x: 0px; y: 0px; background: Theme.accent; }
+                        Text {
+                            x: 28px + entry.indent; width: max(0px,page-number.x - self.x - 8px); height: parent.height;
+                            text: entry.title; color: Theme.text; font-size: 12px;
+                            font-weight: entry.has-children ? 600 : 400;
+                            vertical-alignment: center; overflow: elide;
+                        }
+                        page-number := Text {
+                            x: parent.width - self.width - 4px; width: max(34px,self.preferred-width); height: parent.height;
+                            text: entry.page-label; font-size: 11px; color: Theme.muted;
+                            vertical-alignment: center; horizontal-alignment: right;
+                        }
+                        outline-touch := TouchArea {
+                            x: 28px + entry.indent; y: 0px;
+                            width: max(0px,parent.width - self.x); height: parent.height;
+                            mouse-cursor: pointer; clicked => { root.use-outline(entry.node-id); }
+                        }
+                        if entry.has-children : Rectangle {
+                            x: 2px + entry.indent; y: 0px; width: 24px; height: parent.height;
+                            accessible-role: button;
+                            accessible-label: (entry.expanded ? "Свернуть " : "Развернуть ") + entry.title;
+                            accessible-action-default => { root.toggle-outline(entry.node-id); }
+                            Path {
+                                x: 8px; y: (parent.height - 8px) / 2; width: 8px; height: 8px;
+                                fill: transparent; stroke: Theme.secondary; stroke-width: 1.5px;
+                                MoveTo { x: entry.expanded ? 0 : 2; y: entry.expanded ? 2 : 0; }
+                                LineTo { x: entry.expanded ? 4 : 6; y: entry.expanded ? 6 : 4; }
+                                LineTo { x: entry.expanded ? 8 : 2; y: entry.expanded ? 2 : 8; }
+                            }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.toggle-outline(entry.node-id); } }
+                        }
+                    }
+                }
+            }
+            inspector-panel := Rectangle {
+                visible: root.has-document && !root.reading-fullscreen && root.inspector-open;
+                // At the minimum width leave room for the frame, the viewer
+                // scrollbar and at least 320 logical pixels of document.
+                width: self.visible ? (root.small ? 284px : 320px) : 0px;
+                x: parent.width - self.width; y: 0px; height: parent.height;
+                background: Theme.panel; clip: true;
+                inspector-shell := ScrollView {
+                    width: parent.width; height: parent.height;
+                    horizontal-scrollbar-policy: always-off; vertical-scrollbar-policy: as-needed;
+                    content-width: self.visible-width;
+                    content-height: max(528px, self.visible-height);
+                    Rectangle {
+                        width: inspector-shell.visible-width; height: inspector-shell.content-height;
+                        Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: Theme.line; }
+                        Text { x: 16px; y: 0px; width: parent.width - 156px; height: 42px; text: "Сведения"; color: Theme.secondary; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                        Button { x: parent.width - 140px; y: 7px; width: 96px; height: 28px; text: "Обновить"; clicked => { root.refresh-inspector(); } }
+                        Button { x: parent.width - 36px; y: 7px; width: 28px; height: 28px; flat: true; icon: @image-url("icons/close.svg"); accessible-label: "Закрыть свойства и комментарии"; clicked => { root.close-inspector(); } }
+                        Button { x: 12px; y: 44px; width: parent.width / 2 - 16px; height: 30px; text: "Свойства"; primary: !root.inspector-comments; clicked => { root.inspector-mode(false); } }
+                        Button { x: parent.width / 2 + 4px; y: 44px; width: parent.width / 2 - 16px; height: 30px; text: "Комментарии"; primary: root.inspector-comments; clicked => { root.inspector-mode(true); } }
+                        if root.inspector-comments && !root.is-djvu : Text {
+                            x: 12px; y: 80px; width: 42px; height: 32px; text: "Автор";
+                            font-size: 11px; color: Theme.muted; vertical-alignment: center;
+                        }
+                        if root.inspector-open && root.inspector-comments && root.has-document && !root.is-djvu : AuthorFilter {
+                            x: 58px; y: 80px; width: parent.width - 70px; min-width: 0px; height: 32px;
+                            choices: root.author-choices;
+                            choice-index <=> root.author-choice-index;
+                            slot: root.author-filter-slot;
+                            focused(value) => { root.author-filter-has-focus = value; }
+                            chosen(index) => { root.choose-author(index); }
+                        }
+                        Text { x: 12px; y: root.inspector-comments && !root.is-djvu ? 118px : 80px; width: parent.width - 24px; height: 44px; text: root.inspector-comments && root.is-djvu ? root.dj-status : root.inspector-status; font-size: 11px; color: Theme.muted; wrap: word-wrap; vertical-alignment: center; }
+                        property-view := ScrollView {
+                            visible: !root.inspector-comments;
+                            x: 0px; y: 128px; width: parent.width; height: max(0px,parent.height - 172px);
+                            horizontal-scrollbar-policy: always-off; vertical-scrollbar-policy: as-needed;
+                            content-width: self.visible-width;
+                            content-height: max(self.visible-height,root.property-content-height);
+                            for entry in root.property-rows : Rectangle {
+                                x: 12px; y: entry.y; width: max(0px,property-view.visible-width - 24px); height: entry.height;
+                                clip: true;
+                                Text { x: 0px; y: 6px; width: parent.width; height: 18px; text: entry.label; font-size: 11px; color: Theme.muted; }
+                                Text { x: 0px; y: 26px; width: parent.width; height: max(0px,parent.height - 32px); text: entry.value; font-size: 12px; color: Theme.text; wrap: word-wrap; overflow: elide; }
+                                Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.line; }
+                            }
+                        }
+                        if !root.inspector-comments : Button {
+                            x: 12px; y: parent.height - 38px; width: parent.width - 24px; height: 30px;
+                            text: "Копировать сведения"; clicked => { root.copy-inspector(); }
+                        }
+                        comment-view := ScrollView {
+                            visible: root.inspector-comments && !root.is-djvu;
+                            property <length> top: root.is-djvu ? 128px : 166px;
+                            x: 0px; y: self.top; width: parent.width;
+                            height: max(0px,parent.height - self.top - (root.comment-selected ? root.comment-detail-height : 0px));
+                            horizontal-scrollbar-policy: always-off; vertical-scrollbar-policy: as-needed;
+                            content-width: self.visible-width;
+                            content-height: max(self.visible-height,root.comment-count * root.comment-row-height);
+                            for entry[slot] in root.comment-rows : Rectangle {
+                                x: 8px; y: (root.comment-first + slot) * root.comment-row-height + 4px;
+                                width: max(0px,comment-view.visible-width - 16px); height: root.comment-row-height - 8px;
+                                background: entry.selected ? Theme.selected : comment-touch.has-hover ? Theme.paper : Theme.row;
+                                border-radius: 11px; border-width: 1px; border-color: entry.selected ? Theme.accent : Theme.line;
+                                accessible-role: button;
+                                accessible-label: entry.author + ", " + entry.subtitle + (entry.reply-count > 0 ? ", ответов " + entry.reply-count : "") + ", страница " + entry.page + ": " + entry.preview;
+                                accessible-action-default => { root.use-comment(entry.record-id, CommentTarget.card); }
+                                Rectangle {
+                                    x: 10px; y: 8px; width: 24px; height: 24px; border-radius: 12px; background: entry.author-color;
+                                    Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: entry.author-initials; font-size: 11px; font-weight: 600; color: entry.author-ink; horizontal-alignment: center; vertical-alignment: center; accessible-role: none; }
+                                }
+                                Text { x: 42px; y: 9px; width: max(0px,parent.width - 92px); height: 19px; text: entry.author; font-size: 12px; font-weight: 600; color: Theme.text; overflow: elide; }
+                                Text { x: parent.width - 48px; y: 9px; width: 36px; height: 19px; text: "стр. " + entry.page; font-size: 11px; color: Theme.muted; horizontal-alignment: right; }
+                                Text { x: 42px; y: 28px; width: max(0px,parent.width - (entry.reply-count > 0 ? 146px : 54px)); height: 18px; text: entry.subtitle; font-size: 11px; color: Theme.muted; overflow: elide; }
+                                Text { x: 12px; y: 52px; width: parent.width - 24px; height: 44px; text: entry.preview; font-size: 11px; color: Theme.secondary; wrap: word-wrap; overflow: elide; }
+                                comment-touch := TouchArea { mouse-cursor: pointer; clicked => { root.use-comment(entry.record-id, CommentTarget.card); } }
+                                if entry.reply-count > 0 : Rectangle {
+                                    x: parent.width - 100px; y: 28px; width: 92px; height: 22px;
+                                    background: replies-touch.has-hover ? Theme.selected : transparent;
+                                    border-radius: 4px;
+                                    accessible-role: button;
+                                    accessible-label: "Прямые ответы · " + entry.reply-count;
+                                    accessible-action-default => { root.use-comment(entry.record-id, CommentTarget.replies); }
+                                    Text {
+                                        x: 0px; y: 0px; width: parent.width - 4px; height: parent.height;
+                                        text: "Ответы · " + entry.reply-count; color: Theme.accent;
+                                        horizontal-alignment: right; vertical-alignment: center;
+                                        font-size: 11px; font-weight: 600;
+                                    }
+                                    replies-touch := TouchArea { mouse-cursor: pointer; clicked => { root.use-comment(entry.record-id, CommentTarget.replies); } }
+                                }
+                            }
+                        }
+                        comment-detail-panel := Rectangle {
+                            visible: root.inspector-comments && root.comment-selected && !root.reply-list-open;
+                            x: 0px; y: parent.height - root.comment-detail-height; width: parent.width; height: root.comment-detail-height;
+                            background: Theme.paper;
+                            Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.line; }
+                            HorizontalLayout {
+                                x: 12px; y: 7px; width: parent.width - 24px; height: 28px; spacing: 5px;
+                                if root.reply-count == 0 && !root.comment-reply-available : Text {
+                                    text: "Комментарий"; font-size: 12px; color: Theme.secondary;
+                                    font-weight: 600; vertical-alignment: center; horizontal-stretch: 1;
+                                }
+                                if root.reply-count > 0 : Button {
+                                    text: "Ответы · " + root.reply-count;
+                                    min-width: 0px; horizontal-stretch: 1;
+                                    clicked => { root.show-replies(true); }
+                                }
+                                if root.comment-reply-available : Button {
+                                    text: "Ответить…"; accessible-label: "Ответить на комментарий";
+                                    min-width: 0px; horizontal-stretch: 1; primary: true;
+                                    enabled: root.comment-can-reply; clicked => { root.reply-comment(); }
+                                }
+                                Button {
+                                    icon: root.small && root.comment-reply-available ? @image-url("icons/copy.svg") : @image-url("");
+                                    text: root.small && root.comment-reply-available ? "" :
+                                        root.reply-count > 0 && root.comment-reply-available ? "Копировать" : "Копировать текст";
+                                    accessible-label: "Копировать текст комментария";
+                                    min-width: 0px; horizontal-stretch: root.small && root.comment-reply-available ? 0 : 1;
+                                    enabled: root.comment-has-text; clicked => { root.copy-inspector(); }
+                                }
+                            }
+                            if root.comment-parent-available : Button {
+                                x: 12px; y: 42px; width: parent.width - 24px; height: 28px;
+                                text: root.comment-parent-filtered ? "Снять фильтр и перейти к исходному" : "К исходному комментарию";
+                                clicked => { root.use-comment(-1, CommentTarget.parent); }
+                            }
+                            if root.comment-linked && !root.comment-parent-available : Text {
+                                x: 12px; y: 42px; width: parent.width - 24px; height: 28px;
+                                text: "Исходная пометка защищена от правки"; font-size: 12px; color: Theme.muted;
+                                vertical-alignment: center;
+                            }
+                            if !root.comment-linked : Button { x: 12px; y: 42px; width: (parent.width - 32px) / 2; height: 28px; text: "Изменить…"; accessible-label: "Редактировать пометку…"; enabled: root.comment-can-edit; clicked => { root.edit-comment(); } }
+                            if !root.comment-linked : Button { x: 20px + (parent.width - 32px) / 2; y: 42px; width: (parent.width - 32px) / 2; height: 28px; text: "Удалить…"; accessible-label: "Удалить выбранную пометку…"; enabled: root.comment-can-edit; clicked => { root.remove-comment(); } }
+                            detail-view := ScrollView {
+                                x: 0px; y: 74px; width: parent.width; height: parent.height - 74px;
+                                horizontal-scrollbar-policy: always-off; vertical-scrollbar-policy: as-needed;
+                                content-width: self.visible-width;
+                                content-height: max(self.visible-height,detail-text.preferred-height + 24px);
+                                detail-text := Text { x: 12px; y: 12px; width: max(0px,detail-view.visible-width - 24px); height: self.preferred-height; text: root.comment-detail; font-size: 12px; color: Theme.text; wrap: word-wrap; }
+                            }
+                        }
+                        if root.is-djvu && root.inspector-comments : ListView {
+                            x: 10px; y: 128px; height: max(0px,parent.height - self.y); width: parent.width - 22px;
+                            for entry[index] in root.dj-notes : Rectangle {
+                                height: 128px; width: parent.width - 14px;
+                                Rectangle {
+                                    x: 0px; y: 0px; height: parent.height - 8px; width: parent.width;
+                                    background: entry.shade.with-alpha(0.13); border-radius: 12px;
+                                    Rectangle { x: 10px; y: 12px; width: 10px; height: 10px; border-radius: 5px; background: entry.shade; }
+                                    Text {x: 27px; y: 6px; height: 22px; width: parent.width - 34px; text: "Стр. " + (entry.page + 1) + " · " + entry.author; color: Theme.secondary; font-size: 12px; font-weight: 600; overflow: elide;}
+                                    Text {x: 10px; y: 30px; height: 48px; width: parent.width - 20px; text: entry.body; wrap: word-wrap; overflow: elide; color: Theme.secondary; font-size: 12px; vertical-alignment: TextVerticalAlignment.top;}
+                                    TouchArea {height: 80px; y: 0px; mouse-cursor: pointer; clicked => {root.dj-action(index,0);}}
+                                    HorizontalLayout {
+                                        x: 8px; y: 82px; height: 30px; width: parent.width - 16px; spacing: 6px;
+                                        Button {text: "Изменить"; clicked => {root.dj-action(index,1);}}
+                                        Button {text: "Удалить"; clicked => {root.dj-action(index,2);}}
+                                    }
+                                }
+                            }
+                        }
+                        if root.inspector-comments && root.comment-selected && root.reply-list-open : ReplyList {
+                            x: 0px; y: parent.height - root.comment-detail-height;
+                            width: parent.width; height: root.comment-detail-height;
+                            rows: root.reply-rows;
+                            back => { root.show-replies(false); }
+                            open-reply(id) => { root.use-comment(id, CommentTarget.child); }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                x: thumbnail-panel.width + (tools.visible ? tools.width + 10px : 0px); y: 0px; width: max(0px, parent.width - self.x - inspector-panel.width); height: parent.height;
+            document-view := ScrollView {
+                visible: root.has-document;
+                width: parent.width;
+                height: parent.height;
+                content-width: max(self.visible-width, root.document-width);
+                content-height: max(self.visible-height, root.document-height);
+                for slot in root.visible-count : Rectangle {
+                    property <int> page-index: root.first-visible + slot;
+                    property <PdfPageRow> page: root.pages[self.page-index];
+                    property <PagePlacement> placement: root.placements[self.page-index];
+                    y: placement.y;
+                    width: document-view.content-width;
+                    height: placement.height + 28px;
+                    sheet := Rectangle {
+                        x: round((parent.width - self.width) / 2 / 1phx) * 1phx;
+                        // Keep the image origin equal to PageLayout's origin.
+                        y: 0px;
+                        width: placement.width;
+                        height: placement.height;
+                        background: page.loaded ? white : Theme.paper;
+                        drop-shadow-blur: 10px; drop-shadow-offset-y: 3px; drop-shadow-color: #23205519;
+                        border-color: Theme.line;
+                        border-width: 1px;
+                        if page.loaded : Image {
+                            source:root.edit-preview-page != page-index ? page.bitmap :
+                                root.edit-preview-visible ? root.edit-preview-bitmap :
+                                !root.edit-background-visible ? page.bitmap :
+                                !block-box.precise ? root.block-clean :
+                                root.block-proof ? root.edit-preview-bitmap : page.bitmap;
+                            width: parent.width;
+                            height: parent.height;
+                            image-fit: contain;
+                        }
+                        if page.loaded && root.search-open && !root.edit-open : Rectangle {
+                            // Match Image's contain alignment, including raster rounding.
+                            property <float> image-aspect: max(1, page.raster-width) / max(1, page.raster-height);
+                            width: min(parent.width, parent.height * self.image-aspect);
+                            height: min(parent.height, parent.width / self.image-aspect);
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            background: transparent;
+                            clip: true;
+                            for mark in page.highlights : Rectangle {
+                                property <bool> current: root.selected-search-hit >= mark.hit && root.selected-search-hit <= mark.last-hit;
+                                x: mark.x * parent.width - 1px;
+                                y: mark.y * parent.height - 1px;
+                                width: max(2px, mark.width * parent.width + 2px);
+                                height: max(2px, mark.height * parent.height + 2px);
+                                background: self.current ? Theme.current-hit : Theme.other-hit;
+                                border-color: self.current ? Theme.hit-border : transparent;
+                                border-width: self.current ? 1px : 0px;
+                                border-radius: 2px;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-search-hit(mark.hit); }
+                                }
+                            }
+                        }
+                        if page.loaded && !root.edit-open : Rectangle {
+                            property <float> image-aspect: max(1, page.raster-width) / max(1, page.raster-height);
+                            width: min(parent.width, parent.height * self.image-aspect);
+                            height: min(parent.height, parent.width / self.image-aspect);
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            background: transparent;
+                            clip: true;
+                            if root.is-djvu : Rectangle {
+                                for entry in root.dj-notes : Rectangle {
+                                    if entry.page == page-index : Rectangle {
+                                        for r in entry.boxes : Rectangle {
+                                            x: r.x * parent.width; y: r.y * parent.height;
+                                            width: max(2px,r.width * parent.width); height: max(2px,r.height * parent.height);
+                                            background: entry.shade.with-alpha(entry.pin ? 0.95 : 0.38);
+                                            border-radius: entry.pin ? 10px : 1px;
+                                            border-width: entry.pin ? 1px : 0px; border-color: Theme.secondary;
+                                        }
+                                    }
+                                }
+                            }
+                            for mark in page.selection : Rectangle {
+                                x: mark.x * parent.width - 1px;
+                                y: mark.y * parent.height - 1px;
+                                width: max(2px, mark.width * parent.width + 2px);
+                                height: max(2px, mark.height * parent.height + 2px);
+                                background: #468de966;
+                                border-radius: 1px;
+                            }
+                        }
+                        // Only the explicit correction tool paints a white patch.
+                        if page.loaded && root.edit-has-object && root.edit-tool == 2 && !root.edit-preview-visible && root.edit-object-page == page-index : Rectangle {
+                            x:root.edit-object-rect.x * parent.width;
+                            y:root.edit-object-rect.y * parent.height;
+                            width:root.edit-object-rect.width * parent.width;
+                            height:root.edit-object-rect.height * parent.height;
+                            background:white;
+                        }
+                        if page.loaded && root.edit-has-object && root.edit-tool == 0 && root.edit-object-page == page-index : Rectangle {
+                            property <float> image-aspect: max(1, page.raster-width) / max(1, page.raster-height);
+                            width: min(parent.width, parent.height * self.image-aspect);
+                            height: min(parent.height, parent.width / self.image-aspect);
+                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                            background: transparent; clip: true;
+                            Rectangle {
+                                x: root.edit-object-rect.x * parent.width - 2px;
+                                y: root.edit-object-rect.y * parent.height - 2px;
+                                width: max(4px, root.edit-object-rect.width * parent.width + 4px);
+                                height: max(4px, root.edit-object-rect.height * parent.height + 4px);
+                                border-width: 2px; border-color: root.edit-preview-visible ? #a96713 : #2868ae;
+                                background: transparent; border-radius: 2px;
+                            }
+                        }
+                        if !page.loaded : Text {
+                            text: page.error != "" ? page.error : "Загрузка страницы " + page.number + "…";
+                            color: page.error != "" ? Theme.error : Theme.muted;
+                            font-size: page.error != "" ? 12px : 14px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            width: max(0px, parent.width - 48px);
+                            x: 24px;
+                            y: page.error != "" ? 24px : 0px;
+                            height: page.error != "" ? min(160px, max(0px, parent.height - 48px)) : parent.height;
+                        }
+                    }
+                    Text {
+                        text: "— " + page.number + (root.edit-preview-visible && root.edit-preview-page == page-index ? " · Редактирование —" : " —");
+                        width: parent.width;
+                        y: sheet.y + sheet.height + 4px;
+                        font-size: 12px;
+                        color: Theme.muted;
+                        horizontal-alignment: center;
+                    }
+                }
+                // Remains alive during virtualization. Coordinates stay relative
+                // to the viewport; ignored wheel events reach ScrollView.
+                selection-focus := FocusScope {
+                    key-pressed(event) => {
+                        if event.modifiers.alt && (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                            root.history-step(event.text == Key.LeftArrow);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    x: -root.scroll-x;
+                    y: -root.scroll-y;
+                    width: root.viewer-width;
+                    height: root.viewer-height;
+                    if root.drawing-now && root.active-tool == 12 : Image {
+                        source: root.stamp-image;
+                        x: root.stamp-x; y: root.stamp-y; width: root.stamp-w; height: root.stamp-h;
+                        image-fit: contain;
+                    }
+                    if root.drawing-now && root.active-tool >= 5 && root.active-tool != 12 : Image {
+                        width: parent.width; height: parent.height;
+                        source: root.drawing-overlay; image-fit: fill;
+                    }
+                    selection-area := TouchArea {
+                        property <length> origin-x;
+                        property <length> origin-y;
+                        property <bool> marking;
+                        if selection-area.marking : Rectangle {
+                            x:min(selection-area.origin-x,selection-area.mouse-x);
+                            y:min(selection-area.origin-y,selection-area.mouse-y);
+                            width:abs(selection-area.origin-x - selection-area.mouse-x);
+                            height:abs(selection-area.origin-y - selection-area.mouse-y);
+                            background:#3780bb22; border-width:1px; border-color:#3173bf;
+                        }
+                        enabled: root.has-document;
+                        // Drawing tools keep the crosshair; links get the pointer.
+                        // The text beam appears only over real text, so an empty
+                        // scan page honestly shows the plain arrow cursor.
+                        mouse-cursor: root.active-tool == 1 || root.active-tool >= 5 ? crosshair : root.edit-open ? (root.edit-tool == 2 ? crosshair : text) : root.over-link ? pointer : root.hover-text ? text : default;
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.move {
+                                root.page-hover(self.mouse-x / 1px, self.mouse-y / 1px);
+                            }
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                selection-focus.focus();
+                                self.origin-x = self.mouse-x; self.origin-y = self.mouse-y;
+                                self.marking = root.edit-open && root.edit-tool == 2;
+                                root.selection-pointer(0, self.mouse-x / 1px, self.mouse-y / 1px);
+                            }
+                            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                                self.marking = false;
+                                root.selection-pointer(2, self.mouse-x / 1px, self.mouse-y / 1px);
+                            }
+                            if event.kind == PointerEventKind.cancel {
+                                self.marking = false;
+                                root.selection-pointer(3, self.mouse-x / 1px, self.mouse-y / 1px);
+                            }
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                                selection-focus.focus();
+                                root.context-request(self.mouse-x / 1px, self.mouse-y / 1px);
+                            }
+                        }
+                        moved => { root.selection-pointer(1, self.mouse-x / 1px, self.mouse-y / 1px); }
+                    }
+                    block-box := PageText {
+                        visible: root.edit-open && root.edit-has-object && root.edit-text-available
+                            && (root.edit-tool == 2 || (root.edit-tool == 1 && root.edit-background-visible))
+                            && !root.edit-preview-visible && root.block-screen.width > 0;
+                        x:root.block-screen.x * 1px + root.scroll-x;
+                        y:root.block-screen.y * 1px + root.scroll-y;
+                        width:max(6px,root.block-screen.width * 1px);
+                        leading:max(1px,root.block-screen.height * 1px);
+                        em:max(1px,root.block-size*root.block-scale*1px);
+                        runs:root.block-runs; proof:root.block-proof; depth:root.block-depth * 1px;
+                        clean-page:root.block-clean;
+                        page-w:root.edit-preview-page >= 0 && root.edit-preview-page < root.placements.length ? root.placements[root.edit-preview-page].width : 0px;
+                        page-h:root.edit-preview-page >= 0 && root.edit-preview-page < root.placements.length ? root.placements[root.edit-preview-page].height : 0px;
+                        page-y:root.edit-preview-page >= 0 && root.edit-preview-page < root.placements.length ? root.placements[root.edit-preview-page].y - root.block-screen.y*1px : 0px;
+                        page-x:(max(root.document-width,root.viewer-width) - self.page-w)/2 - root.block-screen.x*1px;
+                        pick(x,y)=>{return root.block-pick(x,y);}
+                        family:root.block-family; weight:root.block-weight; italic:root.block-italic;
+                        ink:root.edit-color-sample; busy:root.edit-busy;
+                        value <=> root.edit-replacement;
+                        hit-x:root.block-hit-x*1px; hit-y:root.block-hit-y*1px; bytes:root.block-bytes;
+                        motion(x,y,w)=>{root.edit-block-drag(x,y,w);}
+                        edited(s)=>{root.edit-change(s);}
+                        finish()=>{root.edit-preview();}
+                        cancel()=>{root.edit-cancel();}
+                        reveal(y)=>{
+                            if y < 0px || y + self.leading > root.viewer-height {
+                                root.scroll-y=clamp(root.scroll-y + (y < 0px ? 16px - y : root.viewer-height - y - self.leading - 16px),
+                                    min(0px,root.viewer-height - root.document-height),0px);
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: 158px; height: 30px; border-radius: 10px;
+                        background: Theme.hint;
+                        x: max(0px,min(selection-area.mouse-x + 14px, parent.width - self.width - 6px));
+                        y: (selection-area.mouse-y + 54px < parent.height ? selection-area.mouse-y + 18px : selection-area.mouse-y - 40px) + (1 - self.opacity) * 5px;
+                        opacity: root.link-ready && root.link-hovered ? 1 : 0;
+                        animate opacity { duration: 170ms; easing: ease-out; }
+                        Text { text: "Перейти по ссылке"; horizontal-alignment: center; vertical-alignment: center; color: white; font-size: 12px; font-weight: 500; }
+                    }
+                    if root.ocr-notice != "" : Rectangle {
+                        width: min(446px, max(0px, parent.width - 16px));
+                        height: max(48px, message.preferred-height + 22px);
+                        x: (parent.width - self.width)/2; y: 12px;
+                        border-width: 1px; border-color: Theme.line;
+                        background: Theme.paper; border-radius: 10px;
+                        message := Text {
+                            x: 12px; width: parent.width - (root.ocr-busy ? 136px : 24px); y: (parent.height - self.height)/2; height: self.preferred-height;
+                            text: root.ocr-notice; wrap: word-wrap;
+                            horizontal-alignment: center; color: Theme.secondary; font-size: 13px;
+                        }
+                        if root.ocr-busy : Button {
+                            x: parent.width - 116px; y: (parent.height - self.height)/2;
+                            width: 108px; height: 32px; text: "Остановить";
+                            clicked => { root.stop-ocr(); }
+                        }
+                    }
+                    if root.context-open : ContextMenu {
+                        width: parent.width; height: parent.height;
+                        at-x: root.context-x * 1px; at-y: root.context-y * 1px;
+                        can-copy: root.context-can-copy; can-paste: root.context-can-paste;
+                        registered: root.context-registered; multi-page: root.context-multi-page;
+                        can-select: root.context-can-select; can-mark: root.context-can-mark;
+                        can-comment: root.context-can-comment; can-ocr: root.context-can-ocr;
+                        ocr-busy: root.ocr-busy || root.djvu-saving; page-count: root.page-count;
+                        djvu: root.is-djvu; has-ocr: root.context-has-ocr; page-ocr: root.context-page-ocr;
+                        language <=> root.ocr-language;
+                        action(id) => { root.context-action(id); }
+                        file(id) => { root.context-open = false; root.file-action(-1, id); }
+                        dismiss => { root.context-open = false; }
+                    }
+                }
+            }
+            if !root.has-document && root.md-token == "" : Rectangle {
+                background: Theme.dark ? Theme.paper : @linear-gradient(145deg, #f8faff 0%, #fbfaff 55%, #fff8f8 100%);
+                VerticalLayout {
+                    alignment: center; cross-axis-alignment: center; spacing: 10px;
+                    if !root.busy && root.open-error == "" : Image {
+                        source: @image-url("icons/welcome.svg");
+                        width: parent.height < 440px ? 178px : 264px; height: self.width * 0.58;
+                    }
+                    Text {
+                        text: root.busy ? "Открываем документ…" : root.open-error != "" ? "Не удалось открыть файл" : "Откройте документ";
+                        font-size: 28px; font-weight: 700; color: Theme.title;
+                        horizontal-alignment: center;
+                    }
+                    if !root.busy : Text {
+                        text: root.open-error != "" ? root.open-error : "Перетащите PDF, DjVu или Markdown в окно";
+                        width: min(520px, parent.width - 56px); wrap: word-wrap;
+                        max-height: 100px; overflow: elide; font-size: 15px;
+                        color: root.open-error != "" ? Theme.error : Theme.secondary; horizontal-alignment: center;
+                    }
+                    if !root.busy : Rectangle { height: 8px; }
+                    if !root.busy : Button {
+                        width: 194px; height: 44px; primary: true; border-radius: 13px;
+                        label-size: 14px; icon: @image-url("icons/folder.svg"); icon-size: 20px;
+                        text: "Выбрать файл"; accessible-label: "Открыть документы (Ctrl+O)";
+                        clicked => { root.choose-file(); }
+                    }
+                    if !root.busy : Text {
+                        text: "Ctrl + O"; font-size: 12px; color: Theme.muted;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+            }
+            tools := AnnotationTools {
+                visible: root.has-document && !root.reading-fullscreen && !root.is-djvu && !root.edit-open;
+                expanded <=> root.tools-open;
+                x: thumbnail-panel.width + 5px; y: 8px; height: max(0px,parent.height - 16px);
+                active: root.active-tool; enabled: root.tool-available;
+                sample: root.pen-sample; palette <=> root.palette-open;
+                choose(i) => { root.palette-open = false; root.tool-select(i); }
+            }
+            if root.active-tool == 12 && !root.drawing-now && tools.visible : Rectangle {
+                height: 48px; x: tools.x + tools.width + 6px; y: 8px;
+                width: min(394px, max(0px, parent.width - self.x - 12px));
+                background: Theme.hint; border-radius: 12px;
+                Text { x: 10px; width: parent.width - 20px; color: white; font-size: 12px;
+                    vertical-alignment: center; horizontal-alignment: center; wrap: word-wrap;
+                    text: root.stamp-image.width > 0 ? "Щёлкните для вставки или протяните рамку для выбора размера. Esc — отмена" : "Загрузка подписи…";
+                }
+            }
+            if root.palette-open && tools.visible : Rectangle {
+                TouchArea { clicked => { root.palette-open = false; } }
+                StrokePalette {
+                    x: tools.x + tools.width + 6px; width: 226px; height: 146px;
+                    y: max(0px,min(parent.height - self.height - 6px,292px));
+                    chosen: root.pen-color; thickness <=> root.pen-width;
+                    pick(i) => {root.pen-pick(i);}
+                }
+            }
+        }
+        if root.has-document && !root.reading-fullscreen : Rectangle { height: 1px; background: Theme.line; }
+        if (root.has-document && !root.reading-fullscreen && root.diagnostics) || (root.status-alert && root.open-error == "") : Rectangle {
+            height: 28px; background: Theme.panel;
+            HorizontalLayout {
+                padding-left: 16px; padding-right: 16px; spacing: 12px;
+                Text { text: root.status-text; color: root.status-alert ? Theme.error : Theme.secondary;
+                    font-size: 12px; min-width: 0px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                if !root.small && root.diagnostics : Text {
+                    text: root.open-timing; color: Theme.secondary; font-size: 12px; vertical-alignment: center;
+                }
+            }
+        }
+        if root.external-link != "" && root.has-document : Rectangle {
+            height: 44px; background: Theme.panel;
+            HorizontalLayout {
+                padding-left: 15px; padding-right: 12px; spacing: 8px; cross-axis-alignment: center;
+                Text { text: "Открыть ссылку из документа?"; font-size: 12px; font-weight: 600; color: Theme.title; }
+                Text { text: root.external-link; min-width: 0px; horizontal-stretch: 1; overflow: elide; font-size: 12px; color: Theme.secondary; }
+                Tool { text: "Открыть"; clicked => { root.external-answer(true); } }
+                Tool { text: "Отмена"; clicked => { root.external-answer(false); } }
+            }
+        }
+        Rectangle {
+            visible: root.has-document && !root.reading-fullscreen; height: self.visible ? Theme.footer-height : 0px;
+            HorizontalLayout {
+                padding-left: 15px; padding-right: 12px; spacing: 6px; cross-axis-alignment: center;
+                Button { width: 28px; flat: true; icon: @image-url("icons/left.svg"); accessible-label: "Назад (Alt+←)"; enabled: root.can-back; clicked => { root.history-step(true); } }
+                Button { width: 28px; flat: true; icon: @image-url("icons/right.svg"); accessible-label: "Вперёд (Alt+→)"; enabled: root.can-forward; clicked => { root.history-step(false); } }
+                Text { text: root.small ? "Стр." : "Страница"; font-size: 12px; color: Theme.secondary; }
+                page-input-field := LineEdit {
+                    width: 56px; text <=> root.page-input; enabled: root.has-document;
+                    accessible-label: "Номер страницы";
+                    accepted(number) => { root.go-to-page(number); }
+                }
+                Text { text: "из " + root.page-count; font-size: 12px; color: Theme.secondary; }
+                Text { text: root.render-notice; min-width: 0px; horizontal-stretch: 1; overflow: elide;
+                    color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
+                ZoomTools {
+                    percent: root.zoom-percent; automatic: root.zoom-mode != ZoomMode.manual;
+                    change(delta) => { root.change-zoom(delta); }
+                }
+                Divider { }
+                Tool {
+                    icon: @image-url("icons/width.svg"); text: root.small ? "Ширина" : "По ширине";
+                    accessible-label: "По ширине окна (Ctrl+0)"; active: root.zoom-mode == ZoomMode.fit-width;
+                    clicked => { root.fit-zoom(ZoomMode.fit-width); }
+                }
+                Tool {
+                    icon: @image-url("icons/fit.svg"); text: root.small ? "Целиком" : "Вся страница";
+                    accessible-label: "Показать всю страницу"; active: root.zoom-mode == ZoomMode.fit-page;
+                    clicked => { root.fit-zoom(ZoomMode.fit-page); }
+                }
+                Divider { }
+                stats-tool := Tool {
+                    icon: @image-url("icons/stats.svg"); accessible-label: "Статистика рендера";
+                    active: root.diagnostics; clicked => { root.diagnostics = !root.diagnostics; }
+                }
+            }
+        }
+    }
+    }
+    for note in root.md-tabs : MarkdownPanel {
+        x: root.inset + root.project-width; y: root.top;
+        width: root.width - root.inset - self.x; height: root.height - self.y - root.inset;
+        project-open: root.show-project;
+        project => { if root.show-project {root.project-open = false;} else {root.md-project(-2);} }
+        current: note.token == root.md-token;
+        small: root.small; fullscreen: root.reading-fullscreen;
+        percent: root.zoom-percent; zoom(delta) => { root.change-zoom(delta); }
+        selected-hit: root.selected-search-hit;
+        search-open: root.search-open; find => { root.open-search(); }
+        base-size: note.editing ? root.md-edit-size : root.md-read-size;
+        family: note.editing ? root.md-edit-font : root.md-read-font;
+        data: note;
+        toggle => { root.md-toggle(); }
+        save(as-new) => { root.md-save(as-new); }
+        control: root.md-control;
+        blocked: root.md-photo-open || Desk.opened || root.app-menu-open || root.tab-menu-open || root.about-open || root.note-open || root.settings-open
+            || root.recovery-open || root.delete-note-open || root.confirm-close-open || root.recent-open;
+        menu-request: root.md-menu-request; menu-key: root.md-menu-key; menu-dismiss: root.md-menu-dismiss;
+        menu-hot(over) => { root.md-menu-hot = over; }
+        menu-open(open) => { root.md-menu-open = open; }
+        pointer-x:root.md-pointer-x; pointer-y:root.md-pointer; pressed:root.md-pressed; shift:root.md-shift;
+        load-photo(base,src)=>{return root.md-load-photo(base,src);}
+        insert-photo(paste,a,p)=>{return root.md-insert-photo(note.token,paste,a,p);}
+        edit-photo(r,c,photo) => {
+            root.photo-row = r; root.photo-col = c; root.photo-base = note.file-path;
+            root.selected-photo = photo; root.md-photo-open = true;
+        }
+        science(kind,body,width,align,size,family,caret,dpi)=>{return root.md-science(kind,body,width,align,size,family,caret,dpi);}
+        math-hit(part,size,family,x)=>{return root.md-math-hit(part,size,family,x);}
+        styles(text,revision)=>{return root.md-styles(text);}
+        file-action(kind)=>{root.file-action(-1, kind);}
+        refs(index)=>{root.md-refs(note.token,index);}
+        link(url) => { root.md-link(note.token,url); }
+        action(cmd,r,c,value,a,p) => { root.md-action(note.token,cmd,r,c,value,a,p); }
+        input(value) => { root.md-input(note.token, value); }
+    }
+    Rectangle {
+        x: root.inset + root.project-width; width: root.width - self.x - root.inset;
+        y: root.md-token == "" ? search-slot.absolute-position.y
+            : root.reading-fullscreen ? 0px : root.top + Theme.toolbar-height + 1px;
+        opacity: root.search-open ? 1 : 0;
+        animate opacity { duration: 155ms; easing: ease-out; }
+        visible: root.search-open;
+        height: root.search-open ? Theme.find-height : 0px;
+        background: Theme.search;
+        clip: true;
+        VerticalLayout {
+            padding-left: 22px;
+            padding-right: 22px;
+            padding-top: 8px;
+            padding-bottom: 6px;
+            spacing: 4px;
+            HorizontalLayout {
+                height: 32px;
+                cross-axis-alignment: center;
+                spacing: 10px;
+                Text { text: "Найти"; font-size: 12px; color: Theme.secondary; }
+                search-input := LineEdit {
+                    text <=> root.search-query;
+                    placeholder-text: "Текст в документе";
+                    horizontal-stretch: 1;
+                    min-width: 100px;
+                    enabled: root.search-open && (root.has-document || root.md-token != "");
+                    accessible-label: "Текст для поиска";
+                    edited(text) => { root.change-search(text); }
+                    accepted(text) => { root.navigate-search(false); }
+                }
+                Text { text: root.search-counter; min-width: 70px; color: Theme.secondary; font-size: 12px; }
+                Button { text: "↑"; width: 32px; enabled: root.search-has-results; accessible-label: "Предыдущее совпадение (Shift+Enter)"; clicked => { root.navigate-search(true); } }
+                Button { text: "↓"; width: 32px; enabled: root.search-has-results; accessible-label: "Следующее совпадение (Enter)"; clicked => { root.navigate-search(false); } }
+                Button { text: "×"; width: 32px; accessible-label: "Закрыть поиск (Esc)"; clicked => { root.close-search(); } }
+            }
+            HorizontalLayout {
+                spacing: 18px;
+                Text { text: root.search-status; max-width: root.search-snippet == "" ? parent.width : parent.width * 0.6; overflow: elide; font-size: 11px; color: Theme.muted; }
+                Text { text: root.search-snippet; font-size: 11px; color: Theme.secondary; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
+            }
+        }
+    }
+
+    if root.show-project && !root.recent-open : Rectangle {
+        x: root.inset; y: root.top; width: root.project-width > 0px ? root.project-width : 270px;
+        height: root.height - self.y - root.inset; background: Theme.panel; border-radius: 12px;
+        TouchArea { }
+        Text { x: 14px; y: 8px; height: 32px; width:parent.width - 64px; overflow:elide; text: root.project-title != "" ? root.project-title : "Проект"; color: Theme.title; font-size: 15px; font-weight: 600; }
+        Button { x: parent.width - 44px; y: 8px; height: 30px; width: 32px; flat: true; icon: @image-url("icons/close.svg"); accessible-label: "Скрыть проект"; clicked => {root.project-open=false;} }
+        Text { x: 14px; y: 42px; height: 20px; text: root.project-status; color: Theme.muted; font-size: 12px; }
+        ListView {
+            x: 6px; y: 66px; width: parent.width - 12px; height: max(0px,parent.height - 116px);
+            for node[index] in root.project-files : Rectangle {
+                height: 33px; width: parent.width - 18px; border-radius: 8px;
+                property <bool> selected: !node.folder && node.path == root.project-active;
+                property <length> indent: 6px + min(7,node.depth) * 13px;
+                background: self.selected ? Theme.selected : hover.has-hover ? Theme.paper : transparent;
+                accessible-role: button; accessible-label: node.label; accessible-action-default => {root.md-project(index);}
+                if node.folder : Image {
+                    x: parent.indent; width: 14px; height: 14px; source:@image-url("icons/right.svg");
+                    transform-rotation: node.folded ? 0deg : 90deg; colorize: Theme.muted;
+                }
+                property <string> symbol: Desk.icon(node.path,Desk.version);
+                if Desk.icon(node.path,Desk.version) != "" : Text {
+                    x: parent.indent + 16px; width: 17px; text: parent.symbol; color: Theme.accent;
+                    vertical-alignment: center; horizontal-alignment: center; font-size: 15px;
+                }
+                glyph := Image {
+                    visible: parent.symbol == "";
+                    x: parent.indent + 17px; width: 15px; height: 15px;
+                    source: node.folder ? @image-url("icons/folder.svg") : @image-url("icons/file.svg");
+                    colorize: parent.selected || node.folder ? Theme.accent : Theme.muted;
+                }
+                Text {
+                    x: glyph.x + 22px; width: max(0px,parent.width - self.x - 6px);
+                    font-size: 13px; font-weight: node.folder || parent.selected ? 600 : 400;
+                    color: parent.selected ? Theme.accent : Theme.text; text: node.label; overflow: elide;
+                }
+                hover := TouchArea {mouse-cursor:pointer;clicked=>{if !node.folder && root.project-width == 0px {root.project-open=false;} root.md-project(index);}}
+            }
+        }
+        HorizontalLayout {
+            x: 8px; y: parent.height - 44px; width: parent.width - 16px; height: 34px; spacing: 5px;
+            Button { text: "Папка…"; clicked=>{root.md-project(-1);} }
+            Button { text: "Обновить"; clicked=>{root.md-project(-3);} }
+        }
+    }
+    recents := RecentPanel {
+        opacity: root.recent-open ? 1 : 0;
+        animate opacity { duration: 155ms; easing: ease-out; }
+        visible: root.recent-open; x: root.inset; y: root.top;
+        width: root.width - 2 * root.inset; height: root.height - root.top - root.inset;
+        files: root.recent-files; error <=> root.recent-error;
+        choose => { root.choose-file(); }
+        create => { root.new-markdown(); }
+        open(path) => { root.open-recent(path); }
+        forget(path) => { root.forget-recent(path); }
+        close => { root.show-recent(); }
+    }
+    if !root.reading-fullscreen && !root.tab-menu-open && root.drag-index < 0 && root.hovered-tab >= 0 && root.hovered-tab < root.tabs.length : Rectangle {
+        x: clamp(tab-strip.x + root.hovered-tab * root.tab-step + tab-strip.content-x, 12px, root.width - self.width - 12px);
+        y: root.top - 3px; width: min(root.width - 24px, name-hint.preferred-width + 20px);
+        height: 28px; background: Theme.hint; border-radius: 8px;
+        name-hint := Text {
+            x: 10px; width: parent.width - 20px; height: parent.height;
+            text: root.tabs[root.hovered-tab].title; color: white; font-size: 12px;
+            vertical-alignment: center; overflow: elide;
+        }
+    }
+    if editor-panel.visible && editor-panel.tip != "" && !root.app-menu-open && !root.tab-menu-open && !root.recent-open : Rectangle {
+        x:clamp(editor-panel.tip-x,12px,root.width - self.width - 12px);
+        y:editor-panel.absolute-position.y + 44px;
+        width:pdf-tip.preferred-width + 20px; height:28px; border-radius:8px;
+        background:Theme.hint;
+        pdf-tip := Text {text:editor-panel.tip; color:white; font-size:12px; vertical-alignment:center; horizontal-alignment:center;}
+    }
+    if !root.app-menu-open && !root.tab-menu-open && !root.reading-fullscreen && (logo.hovered || open-more.hovered || (stats-tool.hovered && !root.diagnostics && !root.status-alert)) : Rectangle {
+        x: logo.hovered ? 10px : open-more.hovered ? min(root.width - self.width - 14px,open-more.x) : root.width - self.width - 16px;
+        y: stats-tool.hovered ? root.height - 86px : root.top - 3px;
+        width: hint.preferred-width + 20px; height: 28px;
+        background: Theme.hint; border-radius: 8px;
+        hint := Text {
+            text: logo.hovered ? "Меню Digamma · F10" :
+                open-more.hovered ? "Недавние файлы · Ctrl+T" : "Статистика рендера";
+            color: white; font-size: 12px; vertical-alignment: center; horizontal-alignment: center;
+        }
+    }
+    if root.reading-fullscreen && !root.search-open : Rectangle {
+        x: root.width - self.width - 18px; y: 12px; width: leave.hovered || leave.has-focus ? 157px : 38px; height: 36px;
+        background: Theme.paper; border-width: 1px; border-color: Theme.line; border-radius: 11px;
+        opacity: leave.hovered || leave.has-focus ? 1 : 0.8;
+        leave := Tool {
+            width: parent.width; height: parent.height;
+            icon: @image-url("icons/shrink.svg"); text: self.hovered || self.has-focus ? "Выйти · F11" : "";
+            accessible-label: "Выйти из полноэкранного режима (F11)";
+            clicked => { root.toggle-reading(); }
+        }
+    }
+    if root.drag-index >= 0 && root.drag-armed && root.drag-in-row && root.drag-index < root.tabs.length : Rectangle {
+        x: clamp(tab-strip.x + root.drag-x - self.width / 2, tab-strip.x, max(tab-strip.x, tab-strip.x + tab-strip.width - self.width));
+        y: tab-strip.y + 2px; height: tab-strip.height - 4px; width: root.tab-step - 5px; background: Theme.paper;
+        border-width: 1px; border-color: Theme.accent; border-radius: 11px;
+        drop-shadow-color: #11102a33; drop-shadow-blur: 14px; drop-shadow-offset-y: 5px;
+        Text { x: 11px; width: parent.width - 22px; text: root.tabs[root.drag-index].title; color: Theme.accent;
+            font-weight: 600; font-size: 13px; overflow: elide; }
+    }
+    if root.tab-menu-open || root.app-menu-open : TouchArea { clicked => { root.dismiss-shell(); } }
+    tab-actions := TabMenu {
+        opacity: root.tab-menu-open ? 1 : 0;
+        animate opacity { duration: 155ms; easing: ease-out; }
+        visible: root.tab-menu-open; x: clamp(root.menu-left, 10px, root.width - self.width - 10px); y: root.top - 3px;
+        title: root.menu-index >= 0 && root.menu-index < root.tabs.length ? root.tabs[root.menu-index].title : "";
+        has-left: root.menu-index > 0;
+        has-right: root.menu-index + 1 < root.tabs.length;
+        choose(action) => {
+            let index = root.menu-index;
+            root.dismiss-shell();
+            if action >= 10 { root.file-action(index, action - 10); }
+            else if action == 0 { root.select-tab(index); }
+            else if action == 2 { root.close-tab(index); }
+            else { root.move-tab(index, index + action); }
+        }
+    }
+    app-menu := AppMenu {
+        opacity: root.app-menu-open ? 1 : 0;
+        animate opacity { duration: 155ms; easing: ease-out; }
+        visible: root.app-menu-open; x: 10px; y: max(0px,min(root.height - self.height,root.reading-fullscreen ? 10px : root.top - 3px));
+        document: root.has-document; pdf: root.has-document && !root.is-djvu;
+        can-read: (root.has-document && !root.edit-open) || (root.md-token != "" && !root.md-editing); reading: root.reading-fullscreen;
+        can-save: root.md-token != "" || (root.has-document && root.edit-can-save);
+        has-tab: root.tabs.length > 0;
+        count: root.recovery-count;
+        recovery-attention: root.recovery-attention;
+        settings-attention: root.settings-attention;
+        choose(command) => {
+            root.dismiss-shell();
+            if command == MenuAction.open { root.choose-file(); }
+            else if command == MenuAction.create { root.new-markdown(); }
+            else if command == MenuAction.project { root.md-project(-1); }
+            else if command == MenuAction.library { Desk.action("section",0); }
+            else if command == MenuAction.pages {root.manage-pages(false);}
+            else if command == MenuAction.png {root.output-page(0);}
+            else if command == MenuAction.txt {root.output-page(1);}
+            else if command == MenuAction.print {root.output-page(2);}
+            else if command == MenuAction.details {root.inspector-mode(false);}
+            else if command == MenuAction.find {root.open-search();}
+            else if command == MenuAction.save { if root.md-token != "" { root.md-save(true); } else { root.edit-save(); } }
+            else if command == MenuAction.close-tab { root.close-file(); }
+            else if command == MenuAction.fullscreen { root.toggle-reading(); }
+            else if command == MenuAction.recover { root.open-recovery(); }
+            else if command == MenuAction.settings { root.open-settings(); }
+            else if command == MenuAction.about { root.about-open = true; about.start(); }
+            else if command == MenuAction.exit { root.close(); }
+        }
+    }
+    // Reserve room for the caption buttons even at the minimum window height.
+    private property <length> dialog-offset: 40px;
+    if Desk.opened : DeskPanel { y: root.dialog-offset; width: root.width; height: root.height - self.y; }
+    if root.md-photo-open : dialog := Rectangle {
+        background: Theme.overlay;
+        private property <string> error;
+        private property <bool> convert;
+        private property <[PhotoView]> frames: root.md-load-photo(root.photo-base, src.text);
+        TouchArea { }
+        DialogCard {
+            width: min(568px,parent.width - 30px); height: min(480px,parent.height - 18px);
+            x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            VerticalLayout {
+                padding: 16px; spacing: 7px;
+                Text { text:"Изображение"; color:Theme.title; font-size:18px; font-weight:650; height:26px; }
+                HorizontalLayout {
+                    height: 34px; spacing: 6px;
+                    src := LineEdit {
+                        text:root.selected-photo.src; accessible-label:"Относительный путь к рисунку";
+                        placeholder-text:"Путь относительно заметки"; horizontal-stretch:1;
+                        init => {self.focus();} edited(_) => {dialog.error="";}
+                    }
+                    Tool { icon:@image-url("icons/md-folder.svg"); text:"Выбрать…"; clicked => {
+                        let path = root.md-pick-photo(root.photo-base);
+                        if path != "" {src.text = path; dialog.error = "";}
+                    } }
+                }
+                Rectangle {
+                    vertical-stretch:1; min-height:20px; background:Theme.panel; border-radius:8px;
+                    if dialog.frames.length > 0 && dialog.frames[0].error == "" : Image {
+                        source:dialog.frames[0].picture; image-fit:contain; width:parent.width; height:parent.height;
+                    }
+                    if dialog.frames.length > 0 && dialog.frames[0].error != "" : Text {
+                        text:dialog.frames[0].error; color:Theme.secondary; font-size:12px;
+                        horizontal-alignment:center; vertical-alignment:center; wrap:word-wrap; overflow:elide;
+                    }
+                }
+                if root.selected-photo.wiki : CheckBox {
+                    text:"Преобразовать в Markdown для подписи (без ширины вики-ссылки)";
+                    checked <=> dialog.convert;
+                }
+                caption := LineEdit { height:32px; text:root.selected-photo.caption; font-size:13px;
+                    enabled: !root.selected-photo.wiki || dialog.convert;
+                    accessible-label:"Подпись под рисунком"; placeholder-text:"Подпись под рисунком"; }
+                alt := LineEdit { height:32px; text:root.selected-photo.alt;
+                    enabled: !root.selected-photo.wiki || dialog.convert;
+                    accessible-label:"Альтернативный текст"; placeholder-text:"Альтернативный текст"; }
+                Text { text:dialog.error == "" ? "Выберите файл внутри папки заметок. Esc отменяет изменения." : dialog.error;
+                    color:dialog.error == "" ? Theme.secondary : Theme.error; height:32px; wrap:word-wrap; font-size:12px; }
+                HorizontalLayout {
+                    height:32px; spacing:8px; alignment:end;
+                    Button { text:"Отмена"; clicked=>{root.md-photo-open=false;} }
+                    Button { text:"Применить"; primary:true; clicked=>{
+                        dialog.error = root.md-replace-photo(root.md-token,root.photo-row,root.photo-col,root.selected-photo,
+                            src.text,alt.text,caption.text,dialog.convert);
+                        if dialog.error == "" {root.md-photo-open=false;}
+                    } }
+                }
+            }
+        }
+    }
+    if Desk.opened || root.about-open || root.note-open || root.settings-open || root.recovery-open || root.delete-note-open || root.confirm-close-open : Rectangle {
+        y: 0px; height: root.dialog-offset; width: root.width;
+        background: Theme.overlay;
+        TouchArea { clicked => { if root.about-open { root.dismiss-shell(); } } }
+    }
+    about := AboutPanel {
+        opacity: root.about-open ? 1 : 0;
+        animate opacity { duration: 155ms; easing: ease-out; }
+        visible: root.about-open; y: root.dialog-offset; width: root.width; height: root.height - self.y;
+        copy() => {return root.copy-about();}
+        version: root.app-version; licensing: root.app-license; libraries: root.libraries; author-mail: root.author-mail;
+        dismiss => { root.dismiss-shell(); }
+    }
+    Rectangle {
+        opacity: root.note-open ? 1 : 0;
+        animate opacity { duration: 155ms; easing: ease-out; }
+        visible: root.note-open;
+        y: root.dialog-offset; width: root.width; height: root.height - self.y; background: Theme.overlay;
+        TouchArea { }
+        DialogCard {
+            property <bool> replying: root.note-reply-label != "";
+            property <length> map-width: self.replying ? min(362px, self.width * 0.39) : 0px;
+            width: min(self.replying ? 878px : 568px,parent.width - 32px);
+            height: min(root.note-editing ? 600px : self.replying ? 552px : 500px,parent.height - 32px);
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            if root.note-reply-label != "" && root.note-open : ReplyMap {
+                x: parent.width - parent.map-width; width: parent.map-width; height: parent.height;
+                page: root.pages[root.reply-page]; manual: root.reply-manual;
+                px: root.reply-x; py: root.reply-y; sample: root.note-color-sample;
+                enabled: !root.note-busy;
+                pick(manual,x,y) => { root.place-reply(manual,x,y); }
+            }
+            VerticalLayout {
+                x: 0px; y: 0px; width: parent.width - parent.map-width; height: parent.height;
+                padding: 16px; spacing: 10px;
+                Text { text: root.note-reply-label != "" ? "Ответ на комментарий" : root.note-editing ? "Редактировать пометку" : (root.note-is-highlight ? root.mark-label + " · комментарий" : "Комментарий к странице"); color: Theme.title; font-size: 19px; font-weight: 600; }
+                note-scroll := ScrollView {
+                    vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, note-form.preferred-height);
+                    note-form := VerticalLayout {
+                        width: note-scroll.visible-width; height: max(note-scroll.visible-height,self.preferred-height); spacing: 8px;
+                        if root.note-reply-label != "" : Text {
+                            text: root.note-reply-label; color: Theme.secondary; font-size: 12px;
+                            overflow: elide; min-width: 0px;
+                        }
+                        Text { text: "Автор"; color: Theme.secondary; font-size: 12px; }
+                        LineEdit { text <=> root.note-author; placeholder-text: "Имя автора (необязательно)"; accessible-label: "Автор пометки"; edited(v) => { root.note-change(0,v); } }
+                        Text { text: root.note-reply-label != "" ? "Ваш ответ" : "Комментарий"; color: Theme.secondary; font-size: 12px; }
+                        note-body := TextEdit {
+                            text <=> root.note-contents; placeholder-text: root.note-is-highlight ? "Комментарий необязателен" : "Введите комментарий…";
+                            accessible-label: "Текст комментария"; min-height: 80px; vertical-stretch: 1; wrap: word-wrap;
+                            edited(v) => { root.note-change(1,v); }
+                        }
+                        if root.note-editing : HorizontalLayout {
+                            spacing: 8px; height: 34px; cross-axis-alignment: center;
+                            Text { text: "X, пт →"; color: Theme.secondary; font-size: 12px; }
+                            LineEdit { text <=> root.note-offset-x; accessible-label: "Смещение пометки вправо в пунктах; отрицательное — влево"; enabled: !root.note-busy; edited(v) => { root.note-change(2,v); } }
+                            Text { text: "Y, пт ↓"; color: Theme.secondary; font-size: 12px; }
+                            LineEdit { text <=> root.note-offset-y; accessible-label: "Смещение пометки вниз в пунктах; отрицательное — вверх"; enabled: !root.note-busy; edited(v) => { root.note-change(3,v); } }
+                        }
+                        if root.note-editing : Text { text: "Смещение от выбранного положения. Плюс X — вправо, плюс Y — вниз. Только в пределах текущей страницы."; wrap: word-wrap; color: Theme.muted; font-size: 11px; }
+                        HorizontalLayout {
+                            spacing: 10px; height: 34px; cross-axis-alignment: center;
+                            Text { text: "Цвет"; color: Theme.secondary; font-size: 12px; }
+                            ComboBox { model: root.note-editing ? ["Исходный","Жёлтый","Синий","Зелёный","Красный","Фиолетовый","Оранжевый"] : ["Жёлтый","Синий","Зелёный","Красный","Фиолетовый","Оранжевый"]; current-index <=> root.note-color-index; enabled: !root.note-busy; horizontal-stretch: 1;
+                                accessible-label: "Цвет пометки"; selected(v) => { root.note-palette(self.current-index,root.note-by-author); } }
+                            Rectangle { width: 28px; height: 28px; background: root.note-color-sample; border-width: 1px; border-color: #9daec2; border-radius: 5px; }
+                        }
+                        CheckBox { text: "Связать цвет с автором"; checked <=> root.note-by-author; enabled: !root.note-busy; toggled => { root.note-palette(root.note-color-index,self.checked); } }
+                    }
+                }
+                Text { text: root.note-notice; wrap: word-wrap; color: root.note-warning ? Theme.error : Theme.muted; font-size: 11px; max-height: 48px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: "Отмена"; clicked => { root.note-finish(false); } }
+                    Button { text: root.note-busy ? "Проверяем…" : "Сохранить"; primary: true; enabled: !root.note-busy && root.note-can-prepare; clicked => { root.note-finish(true); } }
+                }
+            }
+        }
+    }
+    preferences-panel := SettingsPanel {
+        tab-size <=> root.settings-tab-size;
+        fonts: root.settings-open ? root.md-fonts : [];
+        read-size <=> root.settings-read-size;
+        read-font <=> root.settings-read-font;
+        edit-size <=> root.settings-edit-size;
+        edit-font <=> root.settings-edit-font;
+        dark <=> root.settings-dark; accent <=> root.settings-accent;
+        opacity: root.settings-open ? 1 : 0;
+        animate opacity { duration: 155ms; easing: ease-out; }
+        visible: root.settings-open; y: root.dialog-offset; width: root.width; height: root.height - self.y;
+        restore-tabs <=> root.settings-restore-tabs;
+        remember-window <=> root.settings-remember-window; zoom <=> root.settings-zoom; percent <=> root.settings-percent;
+        navigation <=> root.settings-navigation; outline <=> root.settings-outline; inspector <=> root.settings-inspector; comments <=> root.settings-comments;
+        valid: root.settings-valid; notice: root.settings-notice;
+        validate => { root.settings-validate(); } defaults => { root.settings-defaults(); } finished(accepted) => { root.settings-finish(accepted); }
+    }
+    Rectangle {
+        visible: root.delete-note-open;
+        y: root.dialog-offset; width: root.width; height: root.height - self.y; background: Theme.overlay;
+        TouchArea { }
+        DialogCard {
+            width: min(568px,parent.width - 32px); height: min(252px,parent.height - 32px);
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            VerticalLayout {
+                padding: 20px; spacing: 14px;
+                Text { text: "Удалить выбранную пометку?"; color: Theme.title; font-size: 19px; font-weight: 600; }
+                ScrollView {
+                    horizontal-scrollbar-policy: always-off; vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, delete-description.preferred-height + 16px);
+                    delete-description := Text { x: 0px; y: 8px; width: parent.visible-width; text: root.delete-note-text; wrap: word-wrap; color: Theme.secondary; font-size: 13px; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    delete-cancel := Button { text: "Отмена"; clicked => { root.delete-note-finish(false); } }
+                    delete-preview := Button { text: "Удалить"; primary: true; clicked => { root.delete-note-finish(true); } }
+                }
+            }
+        }
+    }
+    recovery-panel := RecoveryPanel {
+        opacity: root.recovery-open ? 1 : 0;
+        animate opacity { duration: 155ms; easing: ease-out; }
+        visible: root.recovery-open; y: root.dialog-offset; width: root.width; height: root.height - self.y;
+        items: root.recovery-items; index <=> root.recovery-index; details: root.recovery-details;
+        notice: root.recovery-notice; busy: root.recovery-busy; attention: root.recovery-attention;
+        available: root.recovery-available; confirming: root.recovery-delete-confirm;
+        selected(i) => { root.recovery-select(i); } close => { root.recovery-close(); }
+        restore => { root.recovery-restore(); } erase => { root.recovery-erase(); } retry => { root.recovery-retry(); }
+    }
+    Rectangle {
+        visible: root.confirm-close-open;
+        y: root.dialog-offset; width: root.width; height: root.height - self.y; background: Theme.overlay;
+        TouchArea { }
+        DialogCard {
+            width: min(540px, parent.width - 40px); height: min(292px, parent.height - 32px);
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            VerticalLayout {
+                padding: 22px; spacing: 16px;
+                Text { text: root.confirm-close-title; font-size: 18px; font-weight: 600; color: Theme.title; }
+                Text { text: root.confirm-close-text; wrap: word-wrap; font-size: 13px; color: Theme.secondary; vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    close-cancel := Button { text: "Продолжить работу"; primary: true; clicked => { root.confirm-close(false); } }
+                    close-discard := Button { text: root.confirm-close-action; clicked => { root.confirm-close(true); } }
+                }
+            }
+        }
+    }
+    actions := WindowControls {
+        visible: !root.reading-fullscreen;
+        x: root.width - self.width - 9px; y: (root.top - self.height)/2; width: 130px; height: 34px;
+        maximized: root.maximized;
+        minimize => { root.app-menu-open = false; root.tab-menu-open = false; root.minimized = true; }
+        toggle-size => { root.app-menu-open = false; root.tab-menu-open = false; root.maximized = !root.maximized; }
+        quit => { root.close(); }
+    }
+}

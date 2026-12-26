@@ -1,0 +1,3 @@
+alloc-stdlib-0.2.4
+BSD-3-Clause
+https://github.com/dropbox/rust-alloc-no-stdlib

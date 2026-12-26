@@ -1,0 +1,297 @@
+// Right-click menu of Markdown: preview, Live Preview and source.
+import { MenuSurface, MenuSeparator, MenuTitle, MenuRow } from "context-menu.slint";
+import { Theme } from "theme.slint";
+
+// One button of a horizontal strip: a caption with an optional icon or a colour dot.
+component Segment inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    private property <color> ink: !root.enabled ? Theme.disabled : hit.has-hover || keys.has-focus ? Theme.accent : Theme.text;
+    in property <string> label;
+    in property <color> dot: transparent;
+    in property <bool> enabled: true;
+    in property <bool> italic;
+    in property <bool> bold;
+    in property <bool> strike;
+    callback clicked();
+    callback back();
+    horizontal-stretch: 1;
+    min-width: 0px;
+    border-radius: 6px;
+    background: !root.enabled ? transparent : hit.pressed ? Theme.pressed : hit.has-hover || keys.has-focus ? Theme.paper : transparent;
+    border-width: keys.has-focus ? 1px : 0px;
+    border-color: Theme.accent;
+    animate background { duration: 100ms; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    hit := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if root.enabled { root.clicked(); } }
+    }
+    if root.text != "" : HorizontalLayout {
+        alignment: center; cross-axis-alignment: center; spacing: 5px;
+        if root.icon.width > 0 : Image {
+            source: root.icon; colorize: root.ink; width: 16px; height: 16px; accessible-role: none;
+        }
+        Text {
+            text: root.text; color: root.ink; accessible-role: none;
+            font-size: 12px; font-weight: root.bold ? 800 : 500; font-italic: root.italic;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+    if root.strike : Rectangle {
+        width: 13px; height: 1px; x: (parent.width - self.width) / 2; y: parent.height / 2 + 1px;
+        background: root.enabled ? Theme.text : Theme.disabled;
+    }
+    if root.text == "" : Rectangle {
+        width: 14px; height: 14px; border-radius: 7px; background: root.dot;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+    }
+    keys := FocusScope {
+        width: 0px; enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(); return accept; }
+            if event.text == Key.LeftArrow { root.back(); return accept; }
+            return reject;
+        }
+    }
+}
+
+component Strip inherits Rectangle {
+    height: 40px;
+    Rectangle {
+        x: 4px; y: 4px; width: parent.width - 8px; height: 32px;
+        border-radius: 8px; background: Theme.row;
+        HorizontalLayout {
+            padding: 3px; spacing: 3px;
+            @children
+        }
+    }
+}
+
+export component MarkdownMenu inherits Rectangle {
+    // 0: preview, 1: Live Preview, 2: source.
+    in property <int> mode;
+    in property <bool> can-copy;
+    in property <bool> can-cut;
+    in property <bool> selecting;
+    in property <bool> in-table;
+    in-out property <bool> open;
+    // Commands are handled by the panel.
+    callback action(string);
+    callback closed();
+
+    private property <length> at-x;
+    private property <length> at-y;
+    // 0: none, 1: formatting, 2: insert, 3: file.
+    private property <int> sub: 0;
+    private property <int> wanted: 0;
+    private property <bool> waiting: false;
+    Timer {
+        interval: 180ms; running: root.waiting;
+        triggered => { root.sub = root.wanted; root.waiting = false; }
+    }
+    function want(target: int) {
+        root.wanted = target;
+        root.waiting = target != root.sub;
+    }
+    function toggle(target: int) {
+        root.waiting = false;
+        root.sub = root.sub == target ? 0 : target;
+    }
+    public function show(x: length, y: length) {
+        root.at-x = x;
+        root.at-y = y;
+        root.sub = 0;
+        root.waiting = false;
+        root.open = true;
+    }
+    public function hide() {
+        if root.open {
+            root.open = false;
+            root.waiting = false;
+            root.sub = 0;
+            root.closed();
+        }
+    }
+    function run(cmd: string) {
+        root.hide();
+        root.action(cmd);
+    }
+
+    if root.open : TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { root.hide(); }
+        }
+        scroll-event(event) => { root.hide(); return accept; }
+    }
+
+    if root.open : Rectangle {
+        card := MenuSurface {
+            width: min(268px, parent.width - 8px);
+            full-height: root.mode == 0 ? 282px : root.mode == 1 ? 394px : 273px;
+            room: parent.height - 8px;
+            x: max(4px, min(root.at-x, parent.width - self.width - 4px));
+            y: max(4px, min(root.at-y, parent.height - self.height - 4px));
+
+            if root.mode != 0 : MenuRow {
+                text: "Вырезать"; shortcut: "Ctrl+X"; icon: @image-url("icons/menu-cut.svg");
+                enabled: root.can-cut; entered => { root.want(0); } clicked => { root.run("cut"); }
+            }
+            MenuRow {
+                text: "Копировать"; shortcut: "Ctrl+C"; icon: @image-url("icons/copy.svg");
+                enabled: root.can-copy; entered => { root.want(0); } clicked => { root.run("copy"); }
+            }
+            if root.mode != 0 : MenuRow {
+                text: "Вставить"; shortcut: "Ctrl+V"; icon: @image-url("icons/menu-paste.svg");
+                entered => { root.want(0); } clicked => { root.run("paste"); }
+            }
+            MenuRow {
+                text: "Выделить всё"; shortcut: "Ctrl+A"; icon: @image-url("icons/menu-select-all.svg");
+                entered => { root.want(0); } clicked => { root.run("all"); }
+            }
+
+            if root.mode == 0 : MenuRow {
+                text: "Найти…"; shortcut: "Ctrl+F"; icon: @image-url("icons/search.svg");
+                entered => { root.want(0); } clicked => { root.run("find"); }
+            }
+            MenuSeparator { }
+
+            if root.mode == 0 : MenuRow {
+                text: "Правка Markdown"; shortcut: "Ctrl+E"; icon: @image-url("icons/menu-edit.svg");
+                entered => { root.want(0); } clicked => { root.run("toggle"); }
+            }
+            if root.mode == 0 : MenuRow {
+                text: "Обратные ссылки"; icon: @image-url("icons/menu-backlinks.svg");
+                entered => { root.want(0); } clicked => { root.run("refs"); }
+            }
+            if root.mode == 0 : MenuRow {
+                text: "Сохранить как…"; shortcut: "Ctrl+Shift+S"; shortcut-width: 74px;
+                icon: @image-url("icons/menu-save-as.svg");
+                entered => { root.want(0); } clicked => { root.run("save-as"); }
+            }
+
+            if root.mode == 1 : Strip {
+                Segment {
+                    icon: @image-url("icons/undo.svg"); text: "Отменить"; label: "Отменить (Ctrl+Z)";
+                    clicked => { root.run("undo"); }
+                }
+                Segment {
+                    icon: @image-url("icons/redo.svg"); text: "Повторить"; label: "Повторить (Ctrl+Y)";
+                    clicked => { root.run("redo"); }
+                }
+            }
+            if root.mode == 1 : MenuRow {
+                text: "Оформление"; icon: @image-url("icons/menu-format.svg");
+                submenu: true; open: root.sub == 1;
+                entered => { root.want(1); } clicked => { root.toggle(1); } back => { root.sub = 0; }
+            }
+            if root.mode == 1 : MenuRow {
+                text: "Вставить объект"; icon: @image-url("icons/menu-insert.svg");
+                submenu: true; open: root.sub == 2; enabled: !root.selecting;
+                entered => { root.want(self.enabled ? 2 : 0); } clicked => { root.toggle(2); } back => { root.sub = 0; }
+            }
+            if root.mode == 1 : MenuSeparator { }
+            if root.mode == 1 : MenuRow {
+                text: "Исходник"; icon: @image-url("icons/menu-source.svg");
+                entered => { root.want(0); } clicked => { root.run("mode"); }
+            }
+            if root.mode == 2 : MenuRow {
+                text: "Live Preview"; icon: @image-url("icons/menu-edit.svg");
+                entered => { root.want(0); } clicked => { root.run("mode"); }
+            }
+            if root.mode != 0 : MenuRow {
+                text: "Просмотр"; shortcut: "Ctrl+E"; icon: @image-url("icons/menu-view.svg");
+                entered => { root.want(0); } clicked => { root.run("toggle"); }
+            }
+
+            if root.mode == 0 : MenuSeparator { }
+            MenuRow {
+                text: "Файл"; icon: @image-url("icons/file.svg");
+                submenu: true; open: root.sub == 3;
+                entered => { root.want(3); } clicked => { root.toggle(3); } back => { root.sub = 0; }
+            }
+        }
+
+        // Fly-outs go right of the menu, else left, else on top with a back title.
+        if root.sub != 0 : MenuSurface {
+            property <bool> fits-right: card.x + card.width + 4px + self.width <= parent.width;
+            property <bool> fits-left: card.x >= self.width + 4px;
+            // Top of the parent row inside the main menu.
+            property <length> anchor: root.sub == 1 ? 199px : root.sub == 2 ? 235px
+                : root.mode == 0 ? 240px : root.mode == 1 ? 352px : 231px;
+            width: min(256px, parent.width - 8px);
+            full-height: root.sub == 1 ? 203px : root.sub == 2 ? 146px : root.mode == 0 ? 110px : 191px;
+            room: parent.height - 8px;
+            x: self.fits-right ? card.x + card.width + 4px
+                : self.fits-left ? card.x - self.width - 4px
+                : clamp(card.x, 4px, max(4px, parent.width - self.width - 4px));
+            y: clamp(card.y + self.anchor - 32px, 4px, max(4px, parent.height - self.height - 4px));
+            entered => { root.want(root.sub); }
+            MenuTitle {
+                text: root.sub == 1 ? "ОФОРМЛЕНИЕ" : root.sub == 2 ? "ВСТАВИТЬ" : "ФАЙЛ";
+                back: !parent.fits-right && !parent.fits-left;
+                clicked => { root.sub = 0; }
+            }
+
+            if root.sub == 1 : Strip {
+                for title[i] in ["Текст", "H1", "H2", "H3"] : Segment {
+                    text: title; enabled: !root.in-table; bold: i > 0;
+                    label: i == 0 ? "Обычный текст" : "Заголовок " + i;
+                    clicked => { root.run("heading-" + i); }
+                    back => { root.sub = 0; }
+                }
+            }
+            if root.sub == 1 : Strip {
+                Segment { text: "Ж"; label: "Полужирный (Ctrl+B)"; bold: true; clicked => { root.run("bold"); } back => { root.sub = 0; } }
+                Segment { text: "К"; label: "Курсив (Ctrl+I)"; italic: true; clicked => { root.run("italic"); } back => { root.sub = 0; } }
+                Segment { text: "S"; label: "Зачёркнутый"; strike: true; clicked => { root.run("strike"); } back => { root.sub = 0; } }
+                Segment { text: "</>"; label: "Код"; clicked => { root.run("code"); } back => { root.sub = 0; } }
+            }
+            if root.sub == 1 : Strip {
+                Segment { dot: #23966A; label: "Зелёный текст"; clicked => { root.run("green"); } back => { root.sub = 0; } }
+                Segment { dot: #4785DB; label: "Синий текст"; clicked => { root.run("blue"); } back => { root.sub = 0; } }
+                Segment { dot: #D95555; label: "Красный текст"; clicked => { root.run("red"); } back => { root.sub = 0; } }
+            }
+            if root.sub == 1 : MenuSeparator { }
+
+            if root.sub == 2 : MenuRow {
+                text: "Ссылка"; shortcut: "Ctrl+K"; icon: @image-url("icons/menu-backlinks.svg");
+                entered => { root.want(2); } clicked => { root.run("link"); } back => { root.sub = 0; }
+            }
+            if root.sub == 2 : MenuRow {
+                text: "Таблица"; icon: @image-url("icons/menu-table.svg"); enabled: !root.in-table;
+                entered => { root.want(2); } clicked => { root.run("table"); } back => { root.sub = 0; }
+            }
+            if root.sub == 2 : MenuRow {
+                text: "Изображение…"; icon: @image-url("icons/menu-image.svg");
+                entered => { root.want(2); } clicked => { root.run("image"); } back => { root.sub = 0; }
+            }
+            if root.sub == 1 : MenuRow {
+                text: "Преобразовать формулы"; icon: @image-url("icons/menu-formula.svg");
+                entered => { root.want(1); } clicked => { root.run("math-convert"); } back => { root.sub = 0; }
+            }
+
+            if root.sub == 3 && root.mode != 0 : MenuRow {
+                text: "Сохранить"; shortcut: "Ctrl+S"; icon: @image-url("icons/save.svg");
+                entered => { root.want(3); } clicked => { root.run("save"); } back => { root.sub = 0; }
+            }
+            if root.sub == 3 && root.mode != 0 : MenuRow {
+                text: "Сохранить как…"; shortcut: "Ctrl+Shift+S"; shortcut-width: 74px;
+                icon: @image-url("icons/menu-save-as.svg");
+                entered => { root.want(3); } clicked => { root.run("save-as"); } back => { root.sub = 0; }
+            }
+            if root.sub == 3 && root.mode != 0 : MenuSeparator { }
+            if root.sub == 3 : MenuRow {
+                text: "Показать в проводнике"; icon: @image-url("icons/folder.svg");
+                entered => { root.want(3); } clicked => { root.run("explorer"); } back => { root.sub = 0; }
+            }
+            if root.sub == 3 : MenuRow {
+                text: "Открыть в терминале"; icon: @image-url("icons/terminal.svg");
+                entered => { root.want(3); } clicked => { root.run("terminal"); } back => { root.sub = 0; }
+            }
+        }
+    }
+}

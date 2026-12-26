@@ -1,0 +1,328 @@
+import { ScrollView, AboutSlint } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button, Tool, DialogCard } from "controls.slint";
+
+export struct LibraryInfo {
+    name: string, version: string, license: string,
+}
+
+export component WindowControls inherits HorizontalLayout {
+    in property <bool> maximized;
+    callback minimize();
+    callback toggle-size();
+    callback quit();
+    spacing: 2px;
+    Tool {
+        width: 42px; height: 34px; icon: @image-url("icons/minimize.svg");
+        accessible-label: "Свернуть"; clicked => { root.minimize(); }
+    }
+    Tool {
+        width: 42px; height: 34px;
+        icon: root.maximized ? @image-url("icons/restore.svg") : @image-url("icons/maximize.svg");
+        accessible-label: root.maximized ? "Восстановить размер" : "Развернуть";
+        clicked => { root.toggle-size(); }
+    }
+    Tool {
+        width: 42px; height: 34px; icon: @image-url("icons/close.svg");
+        danger: true; accessible-label: "Закрыть окно";
+        clicked => { root.quit(); }
+    }
+}
+
+component MenuItem inherits Rectangle {
+    in property <string> label;
+    in property <string> shortcut;
+    in property <image> icon;
+    in property <bool> enabled: true;
+    in property <bool> attention;
+    out property <bool> has-focus: keys.has-focus;
+    callback activate();
+    height: 34px; border-radius: 9px;
+    border-width: keys.has-focus ? 1px : 0px; border-color: Theme.accent;
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: root.label + (root.shortcut == "" ? "" : " " + root.shortcut);
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.activate(); } }
+    background: !enabled ? transparent : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.selected : keys.has-focus ? Theme.row : transparent;
+    private property <color> ink: !enabled ? Theme.disabled : hit.has-hover ? Theme.accent : Theme.text;
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 11px; cross-axis-alignment: center;
+        Image { source: root.icon; colorize: root.ink; width: 18px; height: 18px; }
+        Text { text: root.label; font-size: 13px; font-weight: 500; color: root.ink; horizontal-stretch: 1; }
+        Text { text: root.shortcut; font-size: 12px; color: root.attention ? Theme.error : Theme.muted; }
+    }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.activate(); } }
+    keys := FocusScope {
+        width: 0px; enabled: root.enabled;
+        key-pressed(ev) => {
+            if ev.text == Key.Return || ev.text == Key.Space {
+                root.activate();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export enum MenuAction { open, create, project, library, pages, png, txt, print, details, find, save, close-tab, fullscreen, recover, settings, about, exit }
+
+export component AppMenu inherits Rectangle {
+    in property <bool> can-save;
+    in property <bool> can-read;
+    in property <bool> reading;
+    in property <bool> has-tab;
+    in property <int> count;
+    in property <bool> recovery-attention;
+    in property <bool> settings-attention;
+    callback choose(MenuAction);
+    callback focus-start();
+    in property <bool> document;
+    in property <bool> pdf;
+    private property <bool> sub;
+    focus-start => { root.sub=false; open-file.focus(); }
+    callback step(bool);
+    step(back) => {
+        if root.sub {
+            if go-back.has-focus {if back {details.focus();} else if root.pdf {pages.focus();} else {png.focus();}}
+            else if pages.has-focus {if back {go-back.focus();} else {png.focus();}}
+            else if png.has-focus {if back {if root.pdf {pages.focus();} else {go-back.focus();}} else {txt.focus();}}
+            else if txt.has-focus {if back {png.focus();} else {print.focus();}}
+            else if print.has-focus {if back {txt.focus();} else {find.focus();}}
+            else if find.has-focus {if back {print.focus();} else {details.focus();}}
+            else if back {find.focus();} else {go-back.focus();}
+        } else if open-file.has-focus {
+            if back { quit.focus(); } else { create.focus(); }
+        } else if create.has-focus {
+            if back { open-file.focus(); } else { project.focus(); }
+        } else if project.has-focus {
+            if back { create.focus(); } else {library-item.focus();}
+        } else if library-item.has-focus {
+            if back { project.focus(); } else if root.document {doc.focus();} else if root.can-save { save.focus(); } else if root.has-tab { close-tab.focus(); } else { recover.focus(); }
+        } else if doc.has-focus {
+            if back {library-item.focus();} else if root.can-save {save.focus();} else {close-tab.focus();}
+        } else if save.has-focus {
+            if back {if root.document {doc.focus();} else {library-item.focus();}} else { close-tab.focus(); }
+        } else if close-tab.has-focus {
+            if !back { if root.can-read { full.focus(); } else { recover.focus(); } } else if root.can-save { save.focus(); } else if root.document {doc.focus();} else { library-item.focus(); }
+        } else if full.has-focus {
+            if back { close-tab.focus(); } else { recover.focus(); }
+        } else if recover.has-focus {
+            if !back { settings.focus(); } else if root.can-read { full.focus(); } else if root.has-tab { close-tab.focus(); } else { library-item.focus(); }
+        } else if settings.has-focus {
+            if back { recover.focus(); } else { about.focus(); }
+        } else if about.has-focus {
+            if back { settings.focus(); } else { quit.focus(); }
+        } else if back { about.focus(); } else { open-file.focus(); }
+    }
+    width: 298px; height: root.sub ? (root.pdf ? 268px : 232px) : root.document ? 426px : 414px;
+    border-radius: 16px; background: Theme.paper;
+    border-color: Theme.line; border-width: 1px;
+    drop-shadow-offset-y: 8px; drop-shadow-blur: 24px; drop-shadow-color: #22185633;
+    VerticalLayout {
+        visible: root.sub;
+        padding: 9px; spacing: 2px;
+        go-back := MenuItem { label:"Главное меню"; icon:@image-url("icons/left.svg"); activate=>{root.sub=false;doc.focus();} }
+        pages := MenuItem { visible:root.pdf; height:root.pdf ? 34px : 0px; label:"Страницы и защита PDF…"; icon:@image-url("icons/pages.svg"); activate=>{root.choose(MenuAction.pages);} }
+        png := MenuItem { label:"Страница в PNG…"; icon:@image-url("icons/save.svg"); activate=>{root.choose(MenuAction.png);} }
+        txt := MenuItem { label:"Текст страницы в TXT…"; icon:@image-url("icons/file.svg"); activate=>{root.choose(MenuAction.txt);} }
+        print := MenuItem { label:"Печать страницы…"; shortcut:"Ctrl+P"; icon:@image-url("icons/print.svg"); activate=>{root.choose(MenuAction.print);} }
+        find := MenuItem { label:"Найти"; shortcut:"Ctrl+F"; icon:@image-url("icons/search.svg"); activate=>{root.choose(MenuAction.find);} }
+        details := MenuItem { label:"Свойства документа"; shortcut:"Ctrl+D"; icon:@image-url("icons/info.svg"); activate=>{root.choose(MenuAction.details);} }
+    }
+    VerticalLayout {
+        visible: !root.sub;
+        padding: 9px; spacing: root.document ? 0px : 2px;
+        open-file := MenuItem {
+            label: "Открыть файл…"; icon: @image-url("icons/folder.svg"); shortcut: "Ctrl+O";
+            activate => { root.choose(MenuAction.open); }
+        }
+        create := MenuItem {
+            label: "Новая заметка Markdown"; icon: @image-url("icons/md-note.svg");
+            activate => { root.choose(MenuAction.create); }
+        }
+        project := MenuItem {
+            label: "Открыть папку Markdown…"; icon: @image-url("icons/md-folder.svg");
+            activate => { root.choose(MenuAction.project); }
+        }
+        library-item := MenuItem {
+            label: "Библиотека и заметки"; shortcut: "Ctrl+Shift+L"; icon: @image-url("icons/menu-backlinks.svg");
+            activate => { root.choose(MenuAction.library); }
+        }
+        doc := MenuItem {
+            visible: root.document; height: root.document ? 34px : 0px;
+            label: root.pdf ? "Документ PDF" : "Документ DjVu"; icon: @image-url("icons/pages.svg"); shortcut:"›";
+            activate => { root.sub=true;go-back.focus(); }
+        }
+        save := MenuItem {
+            label: "Сохранить копию…"; icon: @image-url("icons/save.svg"); shortcut: "Ctrl+Shift+S";
+            enabled: root.can-save; activate => { root.choose(MenuAction.save); }
+        }
+        close-tab := MenuItem {
+            label: "Закрыть вкладку"; icon: @image-url("icons/close.svg"); shortcut: "Ctrl+W";
+            enabled: root.has-tab; activate => { root.choose(MenuAction.close-tab); }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        full := MenuItem {
+            label: root.reading ? "Выйти из полного экрана" : "На весь экран";
+            shortcut: "F11"; enabled: root.can-read;
+            icon: root.reading ? @image-url("icons/shrink.svg") : @image-url("icons/expand.svg");
+            activate => { root.choose(MenuAction.fullscreen); }
+        }
+        recover := MenuItem {
+            label: "Восстановление PDF"; icon: @image-url("icons/history.svg");
+            shortcut: root.recovery-attention ? "!" : root.count > 0 ? root.count + "" : "";
+            attention: root.recovery-attention;
+            activate => { root.choose(MenuAction.recover); }
+        }
+        settings := MenuItem {
+            label: "Настройки"; icon: @image-url("icons/settings.svg");
+            shortcut: root.settings-attention ? "!" : ""; attention: root.settings-attention;
+            activate => { root.choose(MenuAction.settings); }
+        }
+        about := MenuItem {
+            label: "О программе"; icon: @image-url("icons/info.svg");
+            activate => { root.choose(MenuAction.about); }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        quit := MenuItem {
+            label: "Выход"; icon: @image-url("icons/exit.svg"); shortcut: "Alt+F4";
+            activate => { root.choose(MenuAction.exit); }
+        }
+    }
+}
+
+export component TabMenu inherits Rectangle {
+    in property <string> title;
+    in property <bool> has-left;
+    in property <bool> has-right;
+    callback choose(int);
+    callback start();
+    callback step(bool);
+    start => { activate.focus(); }
+    step(back) => {
+        if folder-item.has-focus {
+            if !back { terminal-item.focus(); } else if root.has-right { right-item.focus(); }
+            else if root.has-left { left-item.focus(); } else { activate.focus(); }
+        } else if terminal-item.has-focus {
+            if back { folder-item.focus(); } else { close-item.focus(); }
+        } else if activate.has-focus {
+            if back { close-item.focus(); } else if root.has-left { left-item.focus(); }
+            else if root.has-right { right-item.focus(); } else { folder-item.focus(); }
+        } else if left-item.has-focus {
+            if back { activate.focus(); } else if root.has-right { right-item.focus(); } else { folder-item.focus(); }
+        } else if right-item.has-focus {
+            if !back { folder-item.focus(); } else if root.has-left { left-item.focus(); } else { activate.focus(); }
+        } else if !back { activate.focus(); } else { terminal-item.focus(); }
+    }
+    width: 252px; height: 268px; border-radius: 16px;
+    background: Theme.paper; border-width: 1px; border-color: Theme.line;
+    drop-shadow-offset-y: 8px; drop-shadow-blur: 24px; drop-shadow-color: #11102a33;
+    VerticalLayout {
+        padding: 9px; spacing: 2px;
+        Text { height: 30px; text: "   " + root.title; overflow: elide; min-width: 0px;
+            color: Theme.secondary; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+        activate := MenuItem {
+            label: "Перейти к вкладке"; icon: @image-url("icons/file.svg");
+            activate => { root.choose(0); }
+        }
+        left-item := MenuItem {
+            label: "Переместить влево"; icon: @image-url("icons/left.svg"); enabled: root.has-left;
+            activate => { root.choose(-1); }
+        }
+        right-item := MenuItem {
+            label: "Переместить вправо"; icon: @image-url("icons/right.svg"); enabled: root.has-right;
+            activate => { root.choose(1); }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        folder-item := MenuItem {
+            label: "Показать в проводнике"; icon: @image-url("icons/folder.svg");
+            activate => { root.choose(10); }
+        }
+        terminal-item := MenuItem {
+            label: "Открыть в терминале"; icon: @image-url("icons/terminal.svg");
+            activate => { root.choose(11); }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        close-item := MenuItem {
+            label: "Закрыть вкладку"; icon: @image-url("icons/close.svg");
+            activate => { root.choose(2); }
+        }
+    }
+}
+
+export component AboutPanel inherits Rectangle {
+    in property <string> version;
+    in property <string> licensing;
+    in property <string> author-mail;
+    callback copy() -> bool;
+    private property <string> copied;
+    in property <[LibraryInfo]> libraries;
+    callback dismiss();
+    callback start();
+    start => {root.copied = ""; list.content-y = 0px; done.focus(); }
+    callback scroll(int);
+    scroll(steps) => {
+        list.content-y = clamp(list.content-y - steps * 48px, min(0px, list.visible-height - list.content-height), 0px);
+    }
+    background: Theme.overlay;
+    TouchArea { clicked => { root.dismiss(); } }
+    DialogCard {
+        width: min(640px, parent.width - 44px); height: min(700px, parent.height - 44px);
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        TouchArea { }
+        HorizontalLayout {
+            x: 24px; y: 20px; height: 54px; width: parent.width - 48px;
+            spacing: 14px; cross-axis-alignment: center;
+            Image { source: Theme.brand; width: 50px; height: 50px; }
+            VerticalLayout {
+                spacing: 2px; horizontal-stretch: 1;
+                Text { text: "Digamma"; color: Theme.title; font-size: 24px; font-weight: 700; }
+                Text { text: root.version; font-size: 12px; color: Theme.secondary; }
+            }
+        }
+        list := ScrollView {
+            x: 22px; y: 88px; width: parent.width - 36px; height: parent.height - 155px;
+            horizontal-scrollbar-policy: always-off; vertical-scrollbar-policy: as-needed;
+            content-width: self.visible-width;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: list.visible-width - 10px; height: list.content-height; spacing: 10px;
+                Text { text: "Программа для работы с PDF, DjVu и Markdown. Автор: Alexander Kraus.";
+                    wrap: word-wrap; color: Theme.text; font-size: 14px; }
+                TextInput { text: root.licensing; read-only: true; color: Theme.secondary; wrap: word-wrap; font-size: 13px; single-line:false; height: self.preferred-height; accessible-label: "Автор, контакты и лицензия"; }
+                Text { text: "Основные библиотеки"; color: Theme.title; font-weight: 600; font-size: 15px; }
+                Text { text: "В Digamma используются библиотеки с открытым исходным кодом. У каждой свои условия. Тексты лицензий и уведомления входят в папку Licenses в комплекте программы.";
+                    color: Theme.secondary; wrap: word-wrap; font-size: 12px; }
+                // AboutSlint sizes itself from its parent, which ScrollView cannot provide:
+                // give it a fixed-height band so the Made with Slint logo keeps its aspect.
+                Rectangle {
+                    height: 166px;
+                    AboutSlint { width: 100%; height: 100%; }
+                }
+                for lib in root.libraries : Rectangle {
+                    height: 46px; background: Theme.panel; border-radius: 9px;
+                    Text { x: 12px; y: 6px; text: lib.name; color: Theme.title; font-size: 13px; font-weight: 600; }
+                    Text { x: 12px; y: 24px; text: lib.license; font-size: 11px; color: Theme.secondary; }
+                    Text { x: parent.width - 136px; width: 124px; height: parent.height;
+                        text: lib.version; font-size: 13px; color: Theme.accent; horizontal-alignment: right; vertical-alignment: center; }
+                }
+            }
+        }
+        Button {
+            x:22px; y:parent.height - 52px; width:168px; height:34px;
+            text: "Написать автору";
+            clicked=>{ Platform.open-url(root.author-mail); }
+        }
+        Button {
+            x:198px; y:parent.height - 52px; width:168px; height:34px;
+            text: root.copied == "all" ? "Скопировано" : root.copied == "error" ? "Ошибка буфера" : "Копировать всё";
+            clicked=>{root.copied = root.copy() ? "all" : "error";}
+        }
+        done := Button {
+            x: parent.width - 138px; y: parent.height - 52px; width: 114px; height: 34px;
+            text: "Закрыть"; accessible-label: "Закрыть сведения о программе"; primary: true;
+            clicked => { root.dismiss(); }
+        }
+    }
+}

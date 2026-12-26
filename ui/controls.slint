@@ -1,0 +1,138 @@
+import { Theme } from "theme.slint";
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <length> icon-size: 18px;
+    in property <length> label-size: 12px;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> original-icon;
+    in property <bool> flat;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: keys.has-focus;
+    out property <bool> hovered: hit.has-hover;
+    callback clicked();
+    callback middle-clicked();
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    private property <color> ink: !enabled ? Theme.disabled : danger && hit.has-hover ? white : primary ? Theme.on-accent : active ? Theme.accent : Theme.text;
+    min-width: 24px;
+    preferred-width: max(32px, contents.preferred-width + (text == "" ? 0px : 20px));
+    preferred-height: 32px;
+    min-height: 24px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 9px;
+    border-width: has-focus ? 2px : 0px;
+    border-color: primary ? Theme.title : Theme.accent;
+    background: !enabled ? (flat ? transparent : Theme.row)
+        : danger && hit.has-hover ? (hit.pressed ? #a51d36 : #cc2740)
+        : primary ? (hit.pressed ? Theme.accent.darker(8%) : hit.has-hover ? Theme.accent.brighter(8%) : Theme.accent)
+        : hit.pressed ? Theme.pressed : active ? (hit.has-hover ? Theme.selected.darker(3%) : Theme.selected)
+        : hit.has-hover ? Theme.hover : flat ? transparent : Theme.row;
+    animate background { duration: 135ms; easing: ease-out; }
+    opacity: hit.pressed && root.enabled ? 0.82 : 1;
+    animate opacity { duration: 95ms; easing: ease-out; }
+    contents := HorizontalLayout {
+        alignment: center; cross-axis-alignment: center; spacing: 7px;
+        if root.icon.width > 0 : Image {
+            source: root.icon; width: root.icon-size; height: root.icon-size;
+            colorize: root.original-icon ? transparent : root.ink; accessible-role: none;
+        }
+        if root.text != "" : Text {
+            text: root.text; color: root.ink; font-size: root.label-size;
+            font-weight: root.active || root.primary ? 600 : 500;
+            vertical-alignment: center; horizontal-alignment: center;
+            overflow: elide; min-width: 0px; accessible-role: none;
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer;
+        pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.middle { root.middle-clicked(); } }
+        clicked => { root.clicked(); }
+    }
+    keys := FocusScope {
+        width: 0px; enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export component Tool inherits Button {
+    flat: true;
+    label-size: 13px;
+    height: 32px;
+}
+
+// Shared by floating settings, recovery, confirmation and annotation forms.
+export component DialogCard inherits Rectangle {
+    private property <bool> appeared: false;
+    Timer { interval: 16ms; running: !root.appeared; triggered => { root.appeared = true; } }
+    opacity: appeared ? 1 : 0;
+    animate opacity { duration: 165ms; easing: ease-out; }
+    background: Theme.paper;
+    border-color: Theme.line;
+    border-width: 1px;
+    border-radius: 18px;
+    drop-shadow-color: #11102a33;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-blur: 24px;
+}
+
+export component CopyTool inherits Tool {
+    in property <bool> small;
+    text: small ? "" : "Копировать";
+    icon: @image-url("icons/copy.svg");
+    accessible-label: "Копировать выделенный текст (Ctrl+C)";
+}
+
+export component FindTool inherits Tool {
+    in property <bool> small;
+    text: small ? "" : "Найти";
+    icon: @image-url("icons/search.svg");
+    accessible-label: "Поиск по документу (Ctrl+F)";
+}
+
+export component EditTool inherits Tool {
+    in property <string> format;
+    text: self.active ? "Просмотр" : "Правка " + self.format;
+    icon: self.active ? @image-url("icons/file.svg") : @image-url("icons/pen.svg");
+}
+
+export component ZoomTools inherits HorizontalLayout {
+    in property <int> percent;
+    in property <bool> automatic;
+    callback change(int);
+    spacing: 6px; cross-axis-alignment: center;
+    horizontal-stretch: 0;
+    Tool {
+        icon: @image-url("icons/minus.svg"); accessible-label: "Уменьшить масштаб (Ctrl+-)";
+        enabled: root.automatic || root.percent > 50;
+        clicked => { root.change(-1); }
+    }
+    Text {
+        text: root.automatic ? "Авто" : root.percent + "%";
+        color: Theme.text; font-size: 13px; font-weight: 600;
+        horizontal-alignment: center; min-width: 44px;
+    }
+    Tool {
+        icon: @image-url("icons/plus.svg"); accessible-label: "Увеличить масштаб (Ctrl++)";
+        enabled: root.automatic || root.percent < 200;
+        clicked => { root.change(1); }
+    }
+}
+
+export component Divider inherits Rectangle {
+    width: 1px; height: 18px; background: Theme.line;
+}

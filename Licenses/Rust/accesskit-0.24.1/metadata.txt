@@ -1,0 +1,3 @@
+accesskit-0.24.1
+MIT OR Apache-2.0
+https://github.com/AccessKit/accesskit

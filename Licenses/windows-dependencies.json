@@ -1,0 +1,1727 @@
+[
+  {
+    "package": "ab_glyph-0.2.32",
+    "license": "Apache-2.0",
+    "directory": "Licenses/Rust/ab_glyph-0.2.32"
+  },
+  {
+    "package": "ab_glyph_rasterizer-0.1.10",
+    "license": "Apache-2.0",
+    "directory": "Licenses/Rust/ab_glyph_rasterizer-0.1.10"
+  },
+  {
+    "package": "accesskit-0.24.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/accesskit-0.24.1"
+  },
+  {
+    "package": "accesskit_consumer-0.38.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/accesskit_consumer-0.38.0"
+  },
+  {
+    "package": "accesskit_windows-0.34.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/accesskit_windows-0.34.0"
+  },
+  {
+    "package": "accesskit_winit-0.33.2",
+    "license": "Apache-2.0",
+    "directory": "Licenses/Rust/accesskit_winit-0.33.2"
+  },
+  {
+    "package": "adler2-2.0.1",
+    "license": "0BSD OR MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/adler2-2.0.1"
+  },
+  {
+    "package": "aes-0.9.4",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/aes-0.9.4"
+  },
+  {
+    "package": "aho-corasick-1.1.5",
+    "license": "Unlicense OR MIT",
+    "directory": "Licenses/Rust/aho-corasick-1.1.5"
+  },
+  {
+    "package": "alloc-no-stdlib-2.0.4",
+    "license": "BSD-3-Clause",
+    "directory": "Licenses/Rust/alloc-no-stdlib-2.0.4"
+  },
+  {
+    "package": "alloc-stdlib-0.2.4",
+    "license": "BSD-3-Clause",
+    "directory": "Licenses/Rust/alloc-stdlib-0.2.4"
+  },
+  {
+    "package": "allocator-api2-0.2.21",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/allocator-api2-0.2.21"
+  },
+  {
+    "package": "annotate-snippets-0.12.17",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/annotate-snippets-0.12.17"
+  },
+  {
+    "package": "anstyle-1.0.14",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/anstyle-1.0.14"
+  },
+  {
+    "package": "anyhow-1.0.105",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/anyhow-1.0.105"
+  },
+  {
+    "package": "arboard-3.7.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/arboard-3.7.0"
+  },
+  {
+    "package": "arrayref-0.3.9",
+    "license": "BSD-2-Clause",
+    "directory": "Licenses/Rust/arrayref-0.3.9"
+  },
+  {
+    "package": "arrayvec-0.7.8",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/arrayvec-0.7.8"
+  },
+  {
+    "package": "autocfg-1.5.1",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/autocfg-1.5.1"
+  },
+  {
+    "package": "base64-0.23.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/base64-0.23.1"
+  },
+  {
+    "package": "bitflags-1.3.2",
+    "license": "MIT/Apache-2.0",
+    "directory": "Licenses/Rust/bitflags-1.3.2"
+  },
+  {
+    "package": "bitflags-2.13.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/bitflags-2.13.2"
+  },
+  {
+    "package": "block-buffer-0.12.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/block-buffer-0.12.1"
+  },
+  {
+    "package": "block-padding-0.4.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/block-padding-0.4.2"
+  },
+  {
+    "package": "brotli-decompressor-5.0.3",
+    "license": "BSD-3-Clause/MIT",
+    "directory": "Licenses/Rust/brotli-decompressor-5.0.3"
+  },
+  {
+    "package": "by_address-1.2.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/by_address-1.2.1"
+  },
+  {
+    "package": "bytemuck-1.25.2",
+    "license": "Zlib OR Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/bytemuck-1.25.2"
+  },
+  {
+    "package": "bytemuck_derive-1.12.1",
+    "license": "Zlib OR Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/bytemuck_derive-1.12.1"
+  },
+  {
+    "package": "byteorder-1.5.0",
+    "license": "Unlicense OR MIT",
+    "directory": "Licenses/Rust/byteorder-1.5.0"
+  },
+  {
+    "package": "byteorder-lite-0.1.0",
+    "license": "Unlicense OR MIT",
+    "directory": "Licenses/Rust/byteorder-lite-0.1.0"
+  },
+  {
+    "package": "bytes-1.12.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/bytes-1.12.1"
+  },
+  {
+    "package": "cbc-0.2.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/cbc-0.2.1"
+  },
+  {
+    "package": "cfg-if-1.0.5",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/cfg-if-1.0.5"
+  },
+  {
+    "package": "cfg_aliases-0.2.2",
+    "license": "MIT",
+    "directory": "Licenses/Rust/cfg_aliases-0.2.2"
+  },
+  {
+    "package": "chacha20-0.10.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/chacha20-0.10.2"
+  },
+  {
+    "package": "chrono-0.4.45",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/chrono-0.4.45"
+  },
+  {
+    "package": "cipher-0.5.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/cipher-0.5.2"
+  },
+  {
+    "package": "clipboard-win-5.4.1",
+    "license": "BSL-1.0",
+    "directory": "Licenses/Rust/clipboard-win-5.4.1"
+  },
+  {
+    "package": "clru-0.6.3",
+    "license": "MIT",
+    "directory": "Licenses/Rust/clru-0.6.3"
+  },
+  {
+    "package": "color_quant-1.1.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/color_quant-1.1.0"
+  },
+  {
+    "package": "const-field-offset-0.2.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/const-field-offset-0.2.1"
+  },
+  {
+    "package": "const-field-offset-macro-0.2.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/const-field-offset-macro-0.2.1"
+  },
+  {
+    "package": "const-oid-0.10.3",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/const-oid-0.10.3"
+  },
+  {
+    "package": "convert_case-0.10.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/convert_case-0.10.0"
+  },
+  {
+    "package": "core_detect-1.0.0",
+    "license": "MIT/Apache-2.0",
+    "directory": "Licenses/Rust/core_detect-1.0.0"
+  },
+  {
+    "package": "core_maths-0.1.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/core_maths-0.1.1"
+  },
+  {
+    "package": "countme-3.0.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/countme-3.0.1"
+  },
+  {
+    "package": "cpubits-0.1.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/cpubits-0.1.1"
+  },
+  {
+    "package": "cpufeatures-0.3.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/cpufeatures-0.3.1"
+  },
+  {
+    "package": "crc32fast-1.5.3",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/crc32fast-1.5.3"
+  },
+  {
+    "package": "critical-section-1.2.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/critical-section-1.2.0"
+  },
+  {
+    "package": "crossbeam-channel-0.5.17",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/crossbeam-channel-0.5.17"
+  },
+  {
+    "package": "crossbeam-deque-0.8.8",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/crossbeam-deque-0.8.8"
+  },
+  {
+    "package": "crossbeam-epoch-0.9.21",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/crossbeam-epoch-0.9.21"
+  },
+  {
+    "package": "crossbeam-utils-0.8.23",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/crossbeam-utils-0.8.23"
+  },
+  {
+    "package": "crypto-common-0.2.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/crypto-common-0.2.2"
+  },
+  {
+    "package": "cursor-icon-1.2.0",
+    "license": "MIT OR Apache-2.0 OR Zlib",
+    "directory": "Licenses/Rust/cursor-icon-1.2.0"
+  },
+  {
+    "package": "data-url-0.3.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/data-url-0.3.2"
+  },
+  {
+    "package": "derive_more-2.1.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/derive_more-2.1.1"
+  },
+  {
+    "package": "derive_more-impl-2.1.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/derive_more-impl-2.1.1"
+  },
+  {
+    "package": "digest-0.11.3",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/digest-0.11.3"
+  },
+  {
+    "package": "displaydoc-0.2.7",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/displaydoc-0.2.7"
+  },
+  {
+    "package": "djvu-bitmap-0.46.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/djvu-bitmap-0.46.0"
+  },
+  {
+    "package": "djvu-bzz-0.46.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/djvu-bzz-0.46.0"
+  },
+  {
+    "package": "djvu-iff-0.46.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/djvu-iff-0.46.0"
+  },
+  {
+    "package": "djvu-iw44-0.46.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/djvu-iw44-0.46.0"
+  },
+  {
+    "package": "djvu-jb2-0.46.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/djvu-jb2-0.46.0"
+  },
+  {
+    "package": "djvu-pixmap-0.46.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/djvu-pixmap-0.46.0"
+  },
+  {
+    "package": "djvu-rs-0.46.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/djvu-rs-0.46.0"
+  },
+  {
+    "package": "djvu-zp-0.46.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/djvu-zp-0.46.0"
+  },
+  {
+    "package": "dpi-0.1.2",
+    "license": "Apache-2.0 AND MIT",
+    "directory": "Licenses/Rust/dpi-0.1.2"
+  },
+  {
+    "package": "ecb-0.2.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/ecb-0.2.1"
+  },
+  {
+    "package": "either-1.19.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/either-1.19.0"
+  },
+  {
+    "package": "encoding_rs-0.8.44",
+    "license": "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+    "directory": "Licenses/Rust/encoding_rs-0.8.44"
+  },
+  {
+    "package": "equivalent-1.0.3",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/equivalent-1.0.3"
+  },
+  {
+    "package": "error-code-3.4.0",
+    "license": "BSL-1.0",
+    "directory": "Licenses/Rust/error-code-3.4.0"
+  },
+  {
+    "package": "euclid-0.22.14",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/euclid-0.22.14"
+  },
+  {
+    "package": "exmex-0.22.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/exmex-0.22.0"
+  },
+  {
+    "package": "fastrand-2.5.0",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/fastrand-2.5.0"
+  },
+  {
+    "package": "fdeflate-0.3.7",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/fdeflate-0.3.7"
+  },
+  {
+    "package": "femtovg-0.27.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/femtovg-0.27.0"
+  },
+  {
+    "package": "field-offset-0.3.6",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/field-offset-0.3.6"
+  },
+  {
+    "package": "fixed_decimal-0.7.3",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/fixed_decimal-0.7.3"
+  },
+  {
+    "package": "flate2-1.1.10",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/flate2-1.1.10"
+  },
+  {
+    "package": "float-cmp-0.9.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/float-cmp-0.9.0"
+  },
+  {
+    "package": "fnv-1.0.7",
+    "license": "Apache-2.0 / MIT",
+    "directory": "Licenses/Rust/fnv-1.0.7"
+  },
+  {
+    "package": "foldhash-0.2.0",
+    "license": "Zlib",
+    "directory": "Licenses/Rust/foldhash-0.2.0"
+  },
+  {
+    "package": "font-types-0.12.7",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/font-types-0.12.7"
+  },
+  {
+    "package": "fontdb-0.23.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/fontdb-0.23.0"
+  },
+  {
+    "package": "fontdb-0.24.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/fontdb-0.24.0"
+  },
+  {
+    "package": "fontique-0.11.1",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/fontique-0.11.1"
+  },
+  {
+    "package": "form_urlencoded-1.2.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/form_urlencoded-1.2.2"
+  },
+  {
+    "package": "getrandom-0.4.3",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/getrandom-0.4.3"
+  },
+  {
+    "package": "gif-0.14.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/gif-0.14.2"
+  },
+  {
+    "package": "gl_generator-0.14.0",
+    "license": "Apache-2.0",
+    "directory": "Licenses/Rust/gl_generator-0.14.0"
+  },
+  {
+    "package": "glow-0.18.0",
+    "license": "MIT OR Apache-2.0 OR Zlib",
+    "directory": "Licenses/Rust/glow-0.18.0"
+  },
+  {
+    "package": "glutin-0.32.3",
+    "license": "Apache-2.0",
+    "directory": "Licenses/Rust/glutin-0.32.3"
+  },
+  {
+    "package": "glutin-winit-0.5.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/glutin-winit-0.5.0"
+  },
+  {
+    "package": "glutin_egl_sys-0.7.1",
+    "license": "Apache-2.0",
+    "directory": "Licenses/Rust/glutin_egl_sys-0.7.1"
+  },
+  {
+    "package": "glutin_wgl_sys-0.6.1",
+    "license": "Apache-2.0",
+    "directory": "Licenses/Rust/glutin_wgl_sys-0.6.1"
+  },
+  {
+    "package": "harfrust-0.12.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/harfrust-0.12.0"
+  },
+  {
+    "package": "hashbrown-0.14.5",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/hashbrown-0.14.5"
+  },
+  {
+    "package": "hashbrown-0.16.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/hashbrown-0.16.1"
+  },
+  {
+    "package": "hashbrown-0.17.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/hashbrown-0.17.1"
+  },
+  {
+    "package": "heck-0.5.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/heck-0.5.0"
+  },
+  {
+    "package": "htmlparser-0.2.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/htmlparser-0.2.1"
+  },
+  {
+    "package": "hybrid-array-0.4.15",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/hybrid-array-0.4.15"
+  },
+  {
+    "package": "i-slint-backend-selector-1.18.1",
+    "license": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+    "directory": "Licenses/Rust/i-slint-backend-selector-1.18.1"
+  },
+  {
+    "package": "i-slint-backend-winit-1.18.1",
+    "license": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+    "directory": "Licenses/Rust/i-slint-backend-winit-1.18.1"
+  },
+  {
+    "package": "i-slint-common-1.18.1",
+    "license": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+    "directory": "Licenses/Rust/i-slint-common-1.18.1"
+  },
+  {
+    "package": "i-slint-compiler-1.18.1",
+    "license": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+    "directory": "Licenses/Rust/i-slint-compiler-1.18.1"
+  },
+  {
+    "package": "i-slint-core-1.18.1",
+    "license": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+    "directory": "Licenses/Rust/i-slint-core-1.18.1"
+  },
+  {
+    "package": "i-slint-core-macros-1.18.1",
+    "license": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+    "directory": "Licenses/Rust/i-slint-core-macros-1.18.1"
+  },
+  {
+    "package": "i-slint-renderer-femtovg-1.18.1",
+    "license": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+    "directory": "Licenses/Rust/i-slint-renderer-femtovg-1.18.1"
+  },
+  {
+    "package": "i-slint-renderer-software-1.18.1",
+    "license": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+    "directory": "Licenses/Rust/i-slint-renderer-software-1.18.1"
+  },
+  {
+    "package": "icu_collections-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_collections-2.4.0"
+  },
+  {
+    "package": "icu_decimal-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_decimal-2.4.0"
+  },
+  {
+    "package": "icu_decimal_data-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_decimal_data-2.4.0"
+  },
+  {
+    "package": "icu_locale_core-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_locale_core-2.4.0"
+  },
+  {
+    "package": "icu_locale_fallback-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_locale_fallback-2.4.0"
+  },
+  {
+    "package": "icu_locale_fallback_data-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_locale_fallback_data-2.4.0"
+  },
+  {
+    "package": "icu_normalizer-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_normalizer-2.4.0"
+  },
+  {
+    "package": "icu_normalizer_data-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_normalizer_data-2.4.0"
+  },
+  {
+    "package": "icu_properties-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_properties-2.4.0"
+  },
+  {
+    "package": "icu_properties_data-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_properties_data-2.4.0"
+  },
+  {
+    "package": "icu_provider-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_provider-2.4.0"
+  },
+  {
+    "package": "icu_segmenter-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_segmenter-2.4.0"
+  },
+  {
+    "package": "icu_segmenter_data-2.4.0",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/icu_segmenter_data-2.4.0"
+  },
+  {
+    "package": "idna-1.1.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/idna-1.1.0"
+  },
+  {
+    "package": "idna_adapter-1.2.2",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/idna_adapter-1.2.2"
+  },
+  {
+    "package": "image-0.25.10",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/image-0.25.10"
+  },
+  {
+    "package": "image-webp-0.2.4",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/image-webp-0.2.4"
+  },
+  {
+    "package": "imagesize-0.15.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/imagesize-0.15.0"
+  },
+  {
+    "package": "imgref-1.12.3",
+    "license": "CC0-1.0 OR Apache-2.0",
+    "directory": "Licenses/Rust/imgref-1.12.3"
+  },
+  {
+    "package": "indexmap-2.14.2",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/indexmap-2.14.2"
+  },
+  {
+    "package": "inout-0.2.6",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/inout-0.2.6"
+  },
+  {
+    "package": "itertools-0.15.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/itertools-0.15.0"
+  },
+  {
+    "package": "itoa-1.0.18",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/itoa-1.0.18"
+  },
+  {
+    "package": "json5-1.3.8",
+    "license": "MIT",
+    "directory": "Licenses/Rust/json5-1.3.8"
+  },
+  {
+    "package": "keyboard-types-0.7.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/keyboard-types-0.7.0"
+  },
+  {
+    "package": "khronos_api-3.1.0",
+    "license": "Apache-2.0",
+    "directory": "Licenses/Rust/khronos_api-3.1.0"
+  },
+  {
+    "package": "kurbo-0.13.1",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/kurbo-0.13.1"
+  },
+  {
+    "package": "lazy_static-1.5.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/lazy_static-1.5.1"
+  },
+  {
+    "package": "libloading-0.8.9",
+    "license": "ISC",
+    "directory": "Licenses/Rust/libloading-0.8.9"
+  },
+  {
+    "package": "libm-0.2.16",
+    "license": "MIT",
+    "directory": "Licenses/Rust/libm-0.2.16"
+  },
+  {
+    "package": "linebender_resource_handle-0.1.1",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/linebender_resource_handle-0.1.1"
+  },
+  {
+    "package": "litemap-0.8.3",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/litemap-0.8.3"
+  },
+  {
+    "package": "log-0.4.34",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/log-0.4.34"
+  },
+  {
+    "package": "lopdf-0.47.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/lopdf-0.47.0"
+  },
+  {
+    "package": "lyon_algorithms-1.0.22",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/lyon_algorithms-1.0.22"
+  },
+  {
+    "package": "lyon_extra-1.1.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/lyon_extra-1.1.0"
+  },
+  {
+    "package": "lyon_geom-1.0.20",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/lyon_geom-1.0.20"
+  },
+  {
+    "package": "lyon_path-1.0.19",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/lyon_path-1.0.19"
+  },
+  {
+    "package": "maybe-owned-0.3.4",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/maybe-owned-0.3.4"
+  },
+  {
+    "package": "md-5-0.11.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/md-5-0.11.0"
+  },
+  {
+    "package": "memchr-2.8.3",
+    "license": "Unlicense OR MIT",
+    "directory": "Licenses/Rust/memchr-2.8.3"
+  },
+  {
+    "package": "memmap2-0.9.12",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/memmap2-0.9.12"
+  },
+  {
+    "package": "memoffset-0.9.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/memoffset-0.9.1"
+  },
+  {
+    "package": "mermaid-rs-renderer-0.3.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/mermaid-rs-renderer-0.3.1"
+  },
+  {
+    "package": "miniz_oxide-0.8.9",
+    "license": "MIT OR Zlib OR Apache-2.0",
+    "directory": "Licenses/Rust/miniz_oxide-0.8.9"
+  },
+  {
+    "package": "miniz_oxide-0.9.1",
+    "license": "MIT OR Zlib OR Apache-2.0",
+    "directory": "Licenses/Rust/miniz_oxide-0.9.1"
+  },
+  {
+    "package": "moxcms-0.8.1",
+    "license": "BSD-3-Clause OR Apache-2.0",
+    "directory": "Licenses/Rust/moxcms-0.8.1"
+  },
+  {
+    "package": "muda-0.19.3",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/muda-0.19.3"
+  },
+  {
+    "package": "multiversion_no_op-1.0.0",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/multiversion_no_op-1.0.0"
+  },
+  {
+    "package": "natord-1.0.9",
+    "license": "MIT",
+    "directory": "Licenses/Rust/natord-1.0.9"
+  },
+  {
+    "package": "nom-8.0.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/nom-8.0.0"
+  },
+  {
+    "package": "num-traits-0.2.19",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/num-traits-0.2.19"
+  },
+  {
+    "package": "num_enum-0.7.6",
+    "license": "BSD-3-Clause OR MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/num_enum-0.7.6"
+  },
+  {
+    "package": "num_enum_derive-0.7.6",
+    "license": "BSD-3-Clause OR MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/num_enum_derive-0.7.6"
+  },
+  {
+    "package": "once_cell-1.21.4",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/once_cell-1.21.4"
+  },
+  {
+    "package": "owned_ttf_parser-0.25.1",
+    "license": "Apache-2.0",
+    "directory": "Licenses/Rust/owned_ttf_parser-0.25.1"
+  },
+  {
+    "package": "parlance-0.1.1",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/parlance-0.1.1"
+  },
+  {
+    "package": "parley-0.11.1",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/parley-0.11.1"
+  },
+  {
+    "package": "parley_data-0.11.1",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/parley_data-0.11.1"
+  },
+  {
+    "package": "pdfium-render-0.9.4",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/pdfium-render-0.9.4"
+  },
+  {
+    "package": "percent-encoding-2.3.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/percent-encoding-2.3.2"
+  },
+  {
+    "package": "phf-0.13.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/phf-0.13.1"
+  },
+  {
+    "package": "phf_generator-0.13.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/phf_generator-0.13.1"
+  },
+  {
+    "package": "phf_macros-0.13.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/phf_macros-0.13.1"
+  },
+  {
+    "package": "phf_shared-0.13.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/phf_shared-0.13.1"
+  },
+  {
+    "package": "pico-args-0.5.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/pico-args-0.5.0"
+  },
+  {
+    "package": "pin-project-1.1.13",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/pin-project-1.1.13"
+  },
+  {
+    "package": "pin-project-internal-1.1.13",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/pin-project-internal-1.1.13"
+  },
+  {
+    "package": "pin-project-lite-0.2.17",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/pin-project-lite-0.2.17"
+  },
+  {
+    "package": "pin-utils-0.1.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/pin-utils-0.1.1"
+  },
+  {
+    "package": "pin-weak-1.1.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/pin-weak-1.1.0"
+  },
+  {
+    "package": "piston-float-1.0.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/piston-float-1.0.1"
+  },
+  {
+    "package": "png-0.17.16",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/png-0.17.16"
+  },
+  {
+    "package": "png-0.18.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/png-0.18.1"
+  },
+  {
+    "package": "polycool-0.4.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/polycool-0.4.0"
+  },
+  {
+    "package": "portable-atomic-1.15.0",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/portable-atomic-1.15.0"
+  },
+  {
+    "package": "potential_utf-0.1.6",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/potential_utf-0.1.6"
+  },
+  {
+    "package": "proc-macro-crate-3.5.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/proc-macro-crate-3.5.0"
+  },
+  {
+    "package": "proc-macro2-1.0.107",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/proc-macro2-1.0.107"
+  },
+  {
+    "package": "pulldown-cmark-0.13.5",
+    "license": "MIT",
+    "directory": "Licenses/Rust/pulldown-cmark-0.13.5"
+  },
+  {
+    "package": "pxfm-0.1.30",
+    "license": "BSD-3-Clause OR Apache-2.0",
+    "directory": "Licenses/Rust/pxfm-0.1.30"
+  },
+  {
+    "package": "quick-error-2.0.1",
+    "license": "MIT/Apache-2.0",
+    "directory": "Licenses/Rust/quick-error-2.0.1"
+  },
+  {
+    "package": "quote-1.0.47",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/quote-1.0.47"
+  },
+  {
+    "package": "rand-0.10.4",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/rand-0.10.4"
+  },
+  {
+    "package": "rand_core-0.10.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/rand_core-0.10.1"
+  },
+  {
+    "package": "rangemap-1.9.0",
+    "license": "MIT/Apache-2.0",
+    "directory": "Licenses/Rust/rangemap-1.9.0"
+  },
+  {
+    "package": "ratex-font-0.1.16",
+    "license": "MIT",
+    "directory": "Licenses/Rust/ratex-font-0.1.16"
+  },
+  {
+    "package": "ratex-font-loader-0.1.16",
+    "license": "MIT",
+    "directory": "Licenses/Rust/ratex-font-loader-0.1.16"
+  },
+  {
+    "package": "ratex-katex-fonts-0.1.16",
+    "license": "MIT",
+    "directory": "Licenses/Rust/ratex-katex-fonts-0.1.16"
+  },
+  {
+    "package": "ratex-layout-0.1.16",
+    "license": "MIT",
+    "directory": "Licenses/Rust/ratex-layout-0.1.16"
+  },
+  {
+    "package": "ratex-lexer-0.1.16",
+    "license": "MIT",
+    "directory": "Licenses/Rust/ratex-lexer-0.1.16"
+  },
+  {
+    "package": "ratex-parser-0.1.16",
+    "license": "MIT",
+    "directory": "Licenses/Rust/ratex-parser-0.1.16"
+  },
+  {
+    "package": "ratex-render-0.1.16",
+    "license": "MIT",
+    "directory": "Licenses/Rust/ratex-render-0.1.16"
+  },
+  {
+    "package": "ratex-types-0.1.16",
+    "license": "MIT",
+    "directory": "Licenses/Rust/ratex-types-0.1.16"
+  },
+  {
+    "package": "ratex-unicode-font-0.1.16",
+    "license": "MIT",
+    "directory": "Licenses/Rust/ratex-unicode-font-0.1.16"
+  },
+  {
+    "package": "raw-window-handle-0.6.2",
+    "license": "MIT OR Apache-2.0 OR Zlib",
+    "directory": "Licenses/Rust/raw-window-handle-0.6.2"
+  },
+  {
+    "package": "rayon-1.12.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/rayon-1.12.0"
+  },
+  {
+    "package": "rayon-core-1.13.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/rayon-core-1.13.0"
+  },
+  {
+    "package": "read-fonts-0.41.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/read-fonts-0.41.0"
+  },
+  {
+    "package": "regex-1.13.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/regex-1.13.2"
+  },
+  {
+    "package": "regex-automata-0.4.19",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/regex-automata-0.4.19"
+  },
+  {
+    "package": "regex-lite-0.1.9",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/regex-lite-0.1.9"
+  },
+  {
+    "package": "regex-syntax-0.8.12",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/regex-syntax-0.8.12"
+  },
+  {
+    "package": "resvg-0.48.1",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/resvg-0.48.1"
+  },
+  {
+    "package": "rfd-0.17.2",
+    "license": "MIT",
+    "directory": "Licenses/Rust/rfd-0.17.2"
+  },
+  {
+    "package": "rgb-0.8.53",
+    "license": "MIT",
+    "directory": "Licenses/Rust/rgb-0.8.53"
+  },
+  {
+    "package": "rowan-0.17.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/rowan-0.17.0"
+  },
+  {
+    "package": "roxmltree-0.21.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/roxmltree-0.21.1"
+  },
+  {
+    "package": "rspolib-0.1.2",
+    "license": "MIT",
+    "directory": "Licenses/Rust/rspolib-0.1.2"
+  },
+  {
+    "package": "rustc-hash-1.1.0",
+    "license": "Apache-2.0/MIT",
+    "directory": "Licenses/Rust/rustc-hash-1.1.0"
+  },
+  {
+    "package": "rustc_version-0.4.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/rustc_version-0.4.1"
+  },
+  {
+    "package": "rustversion-1.0.23",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/rustversion-1.0.23"
+  },
+  {
+    "package": "safe_arch-1.2.0",
+    "license": "Zlib OR Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/safe_arch-1.2.0"
+  },
+  {
+    "package": "scoped-tls-hkt-0.1.5",
+    "license": "MIT/Apache-2.0",
+    "directory": "Licenses/Rust/scoped-tls-hkt-0.1.5"
+  },
+  {
+    "package": "scopeguard-1.2.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/scopeguard-1.2.0"
+  },
+  {
+    "package": "semver-1.0.28",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/semver-1.0.28"
+  },
+  {
+    "package": "serde-1.0.229",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/serde-1.0.229"
+  },
+  {
+    "package": "serde_core-1.0.229",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/serde_core-1.0.229"
+  },
+  {
+    "package": "serde_derive-1.0.229",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/serde_derive-1.0.229"
+  },
+  {
+    "package": "serde_json-1.0.154",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/serde_json-1.0.154"
+  },
+  {
+    "package": "sha2-0.11.3",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/sha2-0.11.3"
+  },
+  {
+    "package": "simd-adler32-0.3.10",
+    "license": "MIT",
+    "directory": "Licenses/Rust/simd-adler32-0.3.10"
+  },
+  {
+    "package": "simdutf8-0.1.5",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/simdutf8-0.1.5"
+  },
+  {
+    "package": "simplecss-0.2.2",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/simplecss-0.2.2"
+  },
+  {
+    "package": "siphasher-1.0.4",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/siphasher-1.0.4"
+  },
+  {
+    "package": "skrifa-0.44.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/skrifa-0.44.0"
+  },
+  {
+    "package": "slab-0.4.12",
+    "license": "MIT",
+    "directory": "Licenses/Rust/slab-0.4.12"
+  },
+  {
+    "package": "slint-1.18.1",
+    "license": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+    "directory": "Licenses/Rust/slint-1.18.1"
+  },
+  {
+    "package": "slint-build-1.18.1",
+    "license": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+    "directory": "Licenses/Rust/slint-build-1.18.1"
+  },
+  {
+    "package": "slint-macros-1.18.1",
+    "license": "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0",
+    "directory": "Licenses/Rust/slint-macros-1.18.1"
+  },
+  {
+    "package": "slotmap-1.1.1",
+    "license": "Zlib",
+    "directory": "Licenses/Rust/slotmap-1.1.1"
+  },
+  {
+    "package": "smallvec-1.16.7",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/smallvec-1.16.7"
+  },
+  {
+    "package": "smol_str-0.2.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/smol_str-0.2.2"
+  },
+  {
+    "package": "smol_str-0.3.7",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/smol_str-0.3.7"
+  },
+  {
+    "package": "snafu-0.8.9",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/snafu-0.8.9"
+  },
+  {
+    "package": "snafu-derive-0.8.9",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/snafu-derive-0.8.9"
+  },
+  {
+    "package": "softbuffer-0.4.8",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/softbuffer-0.4.8"
+  },
+  {
+    "package": "spin_on-0.1.1",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/spin_on-0.1.1"
+  },
+  {
+    "package": "stable_deref_trait-1.2.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/stable_deref_trait-1.2.1"
+  },
+  {
+    "package": "static_assertions-1.1.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/static_assertions-1.1.0"
+  },
+  {
+    "package": "strict-num-0.1.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/strict-num-0.1.1"
+  },
+  {
+    "package": "stringprep-0.1.5",
+    "license": "MIT/Apache-2.0",
+    "directory": "Licenses/Rust/stringprep-0.1.5"
+  },
+  {
+    "package": "strum-0.28.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/strum-0.28.0"
+  },
+  {
+    "package": "strum_macros-0.28.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/strum_macros-0.28.0"
+  },
+  {
+    "package": "svgtypes-0.16.1",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/svgtypes-0.16.1"
+  },
+  {
+    "package": "swash-0.2.10",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/swash-0.2.10"
+  },
+  {
+    "package": "syn-2.0.119",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/syn-2.0.119"
+  },
+  {
+    "package": "syn-3.0.9",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/syn-3.0.9"
+  },
+  {
+    "package": "synstructure-0.14.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/synstructure-0.14.0"
+  },
+  {
+    "package": "sys-locale-0.3.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/sys-locale-0.3.2"
+  },
+  {
+    "package": "system-fonts-0.1.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/system-fonts-0.1.2"
+  },
+  {
+    "package": "taffy-0.10.1",
+    "license": "MIT",
+    "directory": "Licenses/Rust/taffy-0.10.1"
+  },
+  {
+    "package": "tempfile-3.27.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/tempfile-3.27.0"
+  },
+  {
+    "package": "text-size-1.1.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/text-size-1.1.1"
+  },
+  {
+    "package": "thiserror-1.0.69",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/thiserror-1.0.69"
+  },
+  {
+    "package": "thiserror-2.0.21",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/thiserror-2.0.21"
+  },
+  {
+    "package": "thiserror-impl-1.0.69",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/thiserror-impl-1.0.69"
+  },
+  {
+    "package": "thiserror-impl-2.0.21",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/thiserror-impl-2.0.21"
+  },
+  {
+    "package": "tiny-skia-0.11.4",
+    "license": "BSD-3-Clause",
+    "directory": "Licenses/Rust/tiny-skia-0.11.4"
+  },
+  {
+    "package": "tiny-skia-0.12.0",
+    "license": "BSD-3-Clause",
+    "directory": "Licenses/Rust/tiny-skia-0.12.0"
+  },
+  {
+    "package": "tiny-skia-path-0.11.4",
+    "license": "BSD-3-Clause",
+    "directory": "Licenses/Rust/tiny-skia-path-0.11.4"
+  },
+  {
+    "package": "tiny-skia-path-0.12.0",
+    "license": "BSD-3-Clause",
+    "directory": "Licenses/Rust/tiny-skia-path-0.12.0"
+  },
+  {
+    "package": "tinystr-0.8.5",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/tinystr-0.8.5"
+  },
+  {
+    "package": "tinyvec-1.13.3",
+    "license": "Zlib OR Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/tinyvec-1.13.3"
+  },
+  {
+    "package": "toml_datetime-1.1.2+spec-1.1.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/toml_datetime-1.1.2+spec-1.1.0"
+  },
+  {
+    "package": "toml_edit-0.25.17+spec-1.1.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/toml_edit-0.25.17+spec-1.1.0"
+  },
+  {
+    "package": "toml_parser-1.1.5+spec-1.1.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/toml_parser-1.1.5+spec-1.1.0"
+  },
+  {
+    "package": "toml_writer-1.1.3+spec-1.1.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/toml_writer-1.1.3+spec-1.1.0"
+  },
+  {
+    "package": "tracing-0.1.44",
+    "license": "MIT",
+    "directory": "Licenses/Rust/tracing-0.1.44"
+  },
+  {
+    "package": "tracing-core-0.1.36",
+    "license": "MIT",
+    "directory": "Licenses/Rust/tracing-core-0.1.36"
+  },
+  {
+    "package": "ttf-parser-0.25.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/ttf-parser-0.25.1"
+  },
+  {
+    "package": "typed-index-collections-3.5.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/typed-index-collections-3.5.0"
+  },
+  {
+    "package": "typenum-1.20.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/typenum-1.20.1"
+  },
+  {
+    "package": "ucd-trie-0.1.8",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/ucd-trie-0.1.8"
+  },
+  {
+    "package": "unicase-2.10.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/unicase-2.10.0"
+  },
+  {
+    "package": "unicode-bidi-0.3.18",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/unicode-bidi-0.3.18"
+  },
+  {
+    "package": "unicode-ident-1.0.27",
+    "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
+    "directory": "Licenses/Rust/unicode-ident-1.0.27"
+  },
+  {
+    "package": "unicode-linebreak-0.1.5",
+    "license": "Apache-2.0",
+    "directory": "Licenses/Rust/unicode-linebreak-0.1.5"
+  },
+  {
+    "package": "unicode-normalization-0.1.26",
+    "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
+    "directory": "Licenses/Rust/unicode-normalization-0.1.26"
+  },
+  {
+    "package": "unicode-properties-0.1.5",
+    "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
+    "directory": "Licenses/Rust/unicode-properties-0.1.5"
+  },
+  {
+    "package": "unicode-script-0.5.8",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/unicode-script-0.5.8"
+  },
+  {
+    "package": "unicode-segmentation-1.13.3",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/unicode-segmentation-1.13.3"
+  },
+  {
+    "package": "unicode-vo-0.1.0",
+    "license": "MIT/Apache-2.0",
+    "directory": "Licenses/Rust/unicode-vo-0.1.0"
+  },
+  {
+    "package": "unicode-width-0.2.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/unicode-width-0.2.2"
+  },
+  {
+    "package": "unicode-xid-0.2.6",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/unicode-xid-0.2.6"
+  },
+  {
+    "package": "url-2.5.8",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/url-2.5.8"
+  },
+  {
+    "package": "usvg-0.48.1",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/usvg-0.48.1"
+  },
+  {
+    "package": "utf16string-0.2.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/utf16string-0.2.0"
+  },
+  {
+    "package": "utf8_iter-1.0.4",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/utf8_iter-1.0.4"
+  },
+  {
+    "package": "uuid-1.28.0",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/uuid-1.28.0"
+  },
+  {
+    "package": "vecmath-1.0.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/vecmath-1.0.0"
+  },
+  {
+    "package": "version_check-0.9.5",
+    "license": "MIT/Apache-2.0",
+    "directory": "Licenses/Rust/version_check-0.9.5"
+  },
+  {
+    "package": "vtable-0.5.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/vtable-0.5.0"
+  },
+  {
+    "package": "vtable-macro-0.5.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/vtable-macro-0.5.0"
+  },
+  {
+    "package": "webbrowser-1.2.5",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/webbrowser-1.2.5"
+  },
+  {
+    "package": "weezl-0.1.12",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/weezl-0.1.12"
+  },
+  {
+    "package": "weezl-0.2.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/weezl-0.2.1"
+  },
+  {
+    "package": "wide-1.7.1",
+    "license": "Zlib OR Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/wide-1.7.1"
+  },
+  {
+    "package": "windows-0.62.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-0.62.2"
+  },
+  {
+    "package": "windows-collections-0.3.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-collections-0.3.2"
+  },
+  {
+    "package": "windows-core-0.62.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-core-0.62.2"
+  },
+  {
+    "package": "windows-future-0.3.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-future-0.3.2"
+  },
+  {
+    "package": "windows-implement-0.60.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-implement-0.60.2"
+  },
+  {
+    "package": "windows-interface-0.59.3",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-interface-0.59.3"
+  },
+  {
+    "package": "windows-link-0.2.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-link-0.2.1"
+  },
+  {
+    "package": "windows-numerics-0.3.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-numerics-0.3.1"
+  },
+  {
+    "package": "windows-result-0.4.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-result-0.4.1"
+  },
+  {
+    "package": "windows-strings-0.5.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-strings-0.5.1"
+  },
+  {
+    "package": "windows-sys-0.52.0",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-sys-0.52.0"
+  },
+  {
+    "package": "windows-sys-0.61.2",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-sys-0.61.2"
+  },
+  {
+    "package": "windows-targets-0.52.6",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-targets-0.52.6"
+  },
+  {
+    "package": "windows-threading-0.2.1",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows-threading-0.2.1"
+  },
+  {
+    "package": "windows_x86_64_msvc-0.52.6",
+    "license": "MIT OR Apache-2.0",
+    "directory": "Licenses/Rust/windows_x86_64_msvc-0.52.6"
+  },
+  {
+    "package": "winit-0.30.13",
+    "license": "Apache-2.0",
+    "directory": "Licenses/Rust/winit-0.30.13"
+  },
+  {
+    "package": "winnow-1.0.4",
+    "license": "MIT",
+    "directory": "Licenses/Rust/winnow-1.0.4"
+  },
+  {
+    "package": "writeable-0.6.4",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/writeable-0.6.4"
+  },
+  {
+    "package": "xml-rs-0.8.29",
+    "license": "MIT",
+    "directory": "Licenses/Rust/xml-rs-0.8.29"
+  },
+  {
+    "package": "xmlwriter-0.1.0",
+    "license": "MIT",
+    "directory": "Licenses/Rust/xmlwriter-0.1.0"
+  },
+  {
+    "package": "yazi-0.2.1",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/yazi-0.2.1"
+  },
+  {
+    "package": "yoke-0.8.4",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/yoke-0.8.4"
+  },
+  {
+    "package": "yoke-derive-0.8.4",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/yoke-derive-0.8.4"
+  },
+  {
+    "package": "zeno-0.3.3",
+    "license": "Apache-2.0 OR MIT",
+    "directory": "Licenses/Rust/zeno-0.3.3"
+  },
+  {
+    "package": "zerofrom-0.1.8",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/zerofrom-0.1.8"
+  },
+  {
+    "package": "zerofrom-derive-0.1.8",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/zerofrom-derive-0.1.8"
+  },
+  {
+    "package": "zerotrie-0.2.5",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/zerotrie-0.2.5"
+  },
+  {
+    "package": "zerovec-0.11.9",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/zerovec-0.11.9"
+  },
+  {
+    "package": "zerovec-derive-0.11.7",
+    "license": "Unicode-3.0",
+    "directory": "Licenses/Rust/zerovec-derive-0.11.7"
+  },
+  {
+    "package": "zmij-1.0.23",
+    "license": "MIT",
+    "directory": "Licenses/Rust/zmij-1.0.23"
+  },
+  {
+    "package": "zune-core-0.5.3",
+    "license": "MIT OR Apache-2.0 OR Zlib",
+    "directory": "Licenses/Rust/zune-core-0.5.3"
+  },
+  {
+    "package": "zune-jpeg-0.5.15",
+    "license": "MIT OR Apache-2.0 OR Zlib",
+    "directory": "Licenses/Rust/zune-jpeg-0.5.15"
+  }
+]

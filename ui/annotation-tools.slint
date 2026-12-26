@@ -1,0 +1,103 @@
+import { Button, Tool } from "controls.slint";
+import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export component AnnotationTools inherits Rectangle {
+    in property <bool> enabled;
+    in-out property <bool> expanded: true;
+    in property <int> active;
+    in property <color> sample;
+    in-out property <bool> palette;
+    callback choose(int);
+    private property <bool> compact: self.height < 548px;
+    private property <length> compact-step: clamp((self.height - 46px) / 7, 28px, 37px);
+    private property <int> hover-index: -1;
+    private property <length> hint-top;
+    private property <[{ icon: image, title: string }]> items: [
+        { icon: @image-url("icons/mark-cursor.svg"), title: "Выделить текст" },
+        { icon: @image-url("icons/mark-annotate.svg"), title: "Комментарий" },
+        { icon: @image-url("icons/mark-marker.svg"), title: "Маркер" },
+        { icon: @image-url("icons/mark-underline.svg"), title: "Подчёркивание" },
+        { icon: @image-url("icons/mark-strike.svg"), title: "Зачёркивание" },
+        { icon: @image-url("icons/mark-ink.svg"), title: "Карандаш" },
+        { icon: @image-url("icons/mark-line.svg"), title: "Линия" },
+        { icon: @image-url("icons/mark-square.svg"), title: "Прямоугольник" },
+        { icon: @image-url("icons/mark-circle.svg"), title: "Эллипс" },
+        { icon: @image-url("icons/mark-eraser.svg"), title: "Ластик" },
+        { icon: @image-url("icons/mark-palette.svg"), title: "Цвет и толщина" },
+        { icon: @image-url("icons/sign.svg"), title: "Подпись от руки · рисунок без сертификата" },
+        { icon: @image-url("icons/sign-image.svg"), title: "Подпись из изображения · PNG или JPEG" }
+    ];
+    width: self.visible ? (root.expanded ? (compact ? 92px : 54px) : 36px) : 0px;
+    private property <length> body-height: min(self.height,root.expanded ? (compact ? compact-step * 7 + 46px : 544px) : 36px);
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: root.body-height;
+        border-radius: 18px; border-width: 1px; border-color: Theme.line;
+        background: Theme.paper; drop-shadow-color: #152f2620; drop-shadow-blur: 10px; drop-shadow-offset-y: 3px;
+    }
+    Button {
+        x: (parent.width - self.width)/2; y: 4px; height: 28px; width: root.expanded ? 36px : 26px;
+        icon: root.expanded ? @image-url("icons/left.svg") : @image-url("icons/right.svg");
+        icon-size: 17px; flat: true; active: false; border-radius: 14px;
+        accessible-label: root.expanded ? "Свернуть панель инструментов" : "Развернуть панель инструментов";
+        clicked => { root.hover-index = -1; root.expanded = !root.expanded; }
+    }
+    view := ScrollView {
+        visible: root.expanded;
+        y: 34px; height: max(0px,root.body-height - self.y);
+        horizontal-scrollbar-policy: always-off;
+        vertical-scrollbar-policy: as-needed;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height,root.compact ? root.compact-step * 7 + 12px : 510px);
+        for item[i] in root.items : Button {
+            x: (root.compact ? mod(i,2) * 38px : 0px) + 8px;
+            y: 8px + (root.compact ? floor(i / 2) * root.compact-step : i * 38px)
+                + (root.compact ? 0px : (i >= 5 ? 5px : 0px) + (i >= 10 ? 5px : 0px));
+            width: 36px; height: root.compact ? root.compact-step - 3px : 34px; flat: true;
+            icon: item.icon; icon-size: 20px;
+            accessible-label: item.title;
+            active: i == 10 ? root.palette : i == root.active;
+            enabled: root.enabled || i == 0;
+            clicked => { if i == 10 {root.palette = !root.palette;} else {root.choose(i);} }
+            changed hovered => {
+                if self.hovered { root.hover-index = i; root.hint-top = self.y + view.content-y; }
+                else if root.hover-index == i { root.hover-index = -1; }
+            }
+            if i == 10 : Rectangle {
+                x: 23px; y: parent.height - 13px; width: 12px; height: 12px; border-radius: 6px;
+                background: root.sample; border-width: 1.5px; border-color: Theme.paper;
+            }
+        }
+        if !root.compact : Rectangle { x: 12px; y: 198px; width: 28px; height: 1px; background: Theme.line; }
+        if !root.compact : Rectangle { x: 12px; y: 393px; width: 28px; height: 1px; background: Theme.line; }
+    }
+    if root.expanded && root.hover-index >= 0 && !root.palette : Rectangle {
+        x: parent.width + 4px; y: max(0px,min(root.hint-top + 37px,parent.height - self.height));
+        width: hint.preferred-width + 20px; height: 28px; border-radius: 8px; background: Theme.hint;
+        hint := Text { text: root.items[max(0,root.hover-index)].title; color: white; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+    }
+}
+
+export component StrokePalette inherits Rectangle {
+    in property <int> chosen;
+    in-out property <int> thickness;
+    callback pick(int);
+    background: Theme.paper; border-width: 1px; border-color: Theme.line; border-radius: 14px;
+    drop-shadow-color: #11102a26; drop-shadow-blur: 14px; drop-shadow-offset-y: 4px;
+    TouchArea {}
+    Text { x: 14px; y: 10px; height: 20px; text: "Цвет пометки"; color: Theme.title; font-size: 13px; font-weight: 600; }
+    for swatch[i] in [#ffda57,#5ba7f5,#65c384,#f58b91,#bb91eb,#f4aa5f] : Button {
+        x: 12px + 34px * i; y: 35px; width: 32px; height: 32px; flat: true;
+        accessible-label: ["Жёлтый","Синий","Зелёный","Красный","Фиолетовый","Оранжевый"][i];
+        border-width: root.chosen == i ? 2px : 0px; border-color: Theme.accent; border-radius: 16px;
+        clicked => { root.pick(i); }
+        Rectangle { x: 5px; y: 5px; width: 22px; height: 22px; border-radius: 11px; background: swatch; }
+    }
+    Text { x: 14px; y: 75px; height: 20px; text: "Толщина линии, пт"; color: Theme.title; font-size: 13px; font-weight: 600; }
+    for weight[i] in [1,2,4,6] : Button {
+        x: 12px + 51px * i; y: 101px; width: 48px; height: 34px; flat: true; active: root.thickness == weight;
+        accessible-label: "Толщина " + weight + " пт"; clicked => { root.thickness = weight; }
+        Rectangle { x: 7px; y: 17px - weight * 0.5px; width: 18px; height: weight * 1px; background: Theme.text; border-radius: 4px; }
+        Text { x: 30px; text: weight; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+    }
+}

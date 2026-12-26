@@ -1,0 +1,168 @@
+import { Button, DialogCard } from "controls.slint";
+import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component SettingsPanel inherits Rectangle {
+    in-out property <bool> dark;
+    in-out property <int> accent;
+    in-out property <int> tab-size;
+    in property <[string]> fonts;
+    in-out property <int> read-size;
+    in-out property <int> edit-size;
+    private property <[string]> sizes: ["12 px", "13 px", "14 px", "15 px", "16 px", "17 px", "18 px", "19 px", "20 px", "21 px", "22 px", "23 px", "24 px", "25 px", "26 px", "27 px", "28 px", "29 px", "30 px", "31 px", "32 px"];
+    in-out property <int> read-font;
+    in-out property <int> edit-font;
+    in-out property <bool> remember-window;
+    in-out property <bool> restore-tabs;
+    in-out property <int> zoom;
+    in-out property <string> percent;
+    in-out property <bool> navigation;
+    in-out property <bool> outline;
+    in-out property <bool> inspector;
+    in-out property <bool> comments;
+    in property <bool> valid;
+    in property <string> notice;
+    callback validate();
+    callback defaults();
+    callback finished(bool);
+    callback focus-cancel();
+    focus-cancel => { view.content-y = 0px; cancel.focus(); }
+    function focus-at(index: int) {
+        if index >= 14 {
+            view.content-y = clamp(-font-row.y + 16px, min(0px, view.visible-height - view.content-height), 0px);
+            if index == 14 { reader.focus(); } else if index == 15 { reader-size.focus(); }
+            else if index == 16 { writer.focus(); } else { writer-size.focus(); }
+            return;
+        }
+        if index == 13 { view.content-y = 0px; density.focus(); return; }
+        if index == 11 || index == 12 {
+            view.content-y = 0px;
+            if index == 11 { scheme.focus(); } else { tint.focus(); }
+            return;
+        }
+        if index < 8 {
+            let at = index == 0 ? restore-toggle.y : index == 1 ? remember.y : index < 4 ? zoom-row.y : index < 6 ? navigation-row.y : inspector-row.y;
+            view.content-y = clamp(-at + 12px, min(0px, view.visible-height - view.content-height), 0px);
+        }
+        if index == 0 { restore-toggle.focus(); } else if index == 1 { remember.focus(); }
+        else if index == 2 { zoom-picker.focus(); } else if index == 3 { percent-input.focus(); }
+        else if index == 4 { navigation-toggle.focus(); } else if index == 5 { navigation-picker.focus(); }
+        else if index == 6 { inspector-toggle.focus(); } else if index == 7 { inspector-picker.focus(); }
+        else if index == 8 { defaults-button.focus(); } else if index == 10 { apply.focus(); } else { cancel.focus(); }
+    }
+    callback step-focus(bool);
+    step-focus(backwards) => {
+        let current = reader.has-focus ? 14 : reader-size.has-focus ? 15 : writer.has-focus ? 16 : writer-size.has-focus ? 17 : density.has-focus ? 13 : scheme.has-focus ? 11 : tint.has-focus ? 12 : restore-toggle.has-focus ? 0 : remember.has-focus ? 1 : (zoom-picker.has-focus ? 2 : (percent-input.has-focus ? 3 : (navigation-toggle.has-focus ? 4 : (navigation-picker.has-focus ? 5 : (inspector-toggle.has-focus ? 6 : (inspector-picker.has-focus ? 7 : (defaults-button.has-focus ? 8 : (apply.has-focus ? 10 : 9))))))));
+        // Visual order starts with appearance, followed by reading and the footer.
+        let step = backwards ? 17 : 1;
+        let next = mod(current + step, 18);
+        if (next == 3 && root.zoom != 0) || (next == 10 && !root.valid) {
+            root.focus-at(mod(next + step,18));
+        } else { root.focus-at(next); }
+    }
+    background: Theme.overlay;
+    TouchArea { }
+    DialogCard {
+        width: min(568px,parent.width - 32px); height: min(610px,parent.height - 32px);
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        VerticalLayout {
+            padding: 20px; spacing: 14px;
+            Text { text: "Настройки Digamma"; color: Theme.title; font-size: 19px; font-weight: 600; }
+            view := ScrollView {
+                vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height,form.preferred-height);
+                form := VerticalLayout {
+                    x: 0px; width: max(0px,view.visible-width - 22px); height: self.preferred-height; spacing: 12px;
+                    Text { text: "Оформление"; color: Theme.title; font-size: 15px; font-weight: 600; }
+                    appearance := HorizontalLayout {
+                        height: 36px; spacing: 10px; cross-axis-alignment: center;
+                        Text { text: "Тема"; color: Theme.secondary; font-size: 13px; }
+                        scheme := ComboBox {
+                            model: ["Светлая", "Тёмная"]; current-index: root.dark ? 1 : 0;
+                            horizontal-stretch: 1; accessible-label: "Тема интерфейса";
+                            selected(value) => { root.dark = self.current-index == 1; }
+                        }
+                        Rectangle { width: 10px; }
+                        Text { text: "Акцент"; color: Theme.secondary; font-size: 13px; }
+                        Rectangle { width: 14px; height: 14px; border-radius: 7px; background: Theme.accent; }
+                        tint := ComboBox {
+                            model: ["Лес", "Ирис", "Океан", "Ягода"]; current-index <=> root.accent;
+                            horizontal-stretch: 1; accessible-label: "Акцентный цвет";
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 34px; spacing: 10px; cross-axis-alignment: center;
+                        Text { text: "Размер вкладок"; color: Theme.secondary; font-size: 13px; }
+                        density := ComboBox {
+                            model: ["25 %", "50 %", "75 %", "100 %", "125 %"];
+                            current-index <=> root.tab-size; horizontal-stretch: 1;
+                            accessible-label: "Размер вкладок и логотипа";
+                        }
+                    }
+                    Text { text: "Цвета документа и пометок сохраняются. Нажмите «Применить», чтобы запомнить оформление."; wrap: word-wrap; color: Theme.muted; font-size: 12px; }
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Text { text: "Markdown"; color: Theme.title; font-size: 15px; font-weight: 600; }
+                    font-row := HorizontalLayout {
+                        height: 34px; spacing: 10px; cross-axis-alignment: center;
+                        Text { text: "Шрифт чтения"; width: 130px; color: Theme.secondary; font-size: 13px; }
+                        reader := ComboBox {
+                            model: root.fonts; current-index <=> root.read-font; horizontal-stretch: 1;
+                            enabled: root.fonts.length > 1; accessible-label: "Чтение Markdown";
+                        }
+                        reader-size := ComboBox {
+                            width: 92px; model: root.sizes; current-index <=> root.read-size;
+                            accessible-label: "Чтение Markdown · размер в пикселях";
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 34px; spacing: 10px; cross-axis-alignment: center;
+                        Text { text: "Шрифт правки"; width: 130px; color: Theme.secondary; font-size: 13px; }
+                        writer := ComboBox {
+                            model: root.fonts; current-index <=> root.edit-font; horizontal-stretch: 1;
+                            enabled: root.fonts.length > 1; accessible-label: "Правка Markdown";
+                        }
+                        writer-size := ComboBox {
+                            width: 92px; model: root.sizes; current-index <=> root.edit-size;
+                            accessible-label: "Правка Markdown · размер в пикселях";
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Text { text: "Окно и чтение"; color: Theme.title; font-size: 15px; font-weight: 600; }
+                    restore-toggle := CheckBox { text: "Восстанавливать вкладки и позиции чтения"; checked <=> root.restore-tabs; }
+                    Text { text: "Снимки правок доступны в меню Digamma → Восстановление PDF."; wrap: word-wrap; color: Theme.muted; font-size: 12px; }
+                    remember := CheckBox { text: "Запоминать размер и положение окна"; checked <=> root.remember-window; }
+                    zoom-row := HorizontalLayout {
+                        height: 34px; spacing: 10px; cross-axis-alignment: center;
+                        Text { text: "Масштаб"; color: Theme.secondary; font-size: 12px; }
+                        zoom-picker := ComboBox { model: ["Вручную","По ширине","Вся страница"]; current-index <=> root.zoom; horizontal-stretch: 1; min-width: 0px;
+                            accessible-label: "Режим масштаба по умолчанию"; selected(v) => { root.validate(); } }
+                        percent-input := LineEdit { text <=> root.percent; width: 70px; enabled: root.zoom == 0; accessible-label: "Масштаб по умолчанию от 50 до 200 процентов"; edited(v) => { root.validate(); } }
+                        Text { text: "%"; color: Theme.secondary; font-size: 12px; }
+                    }
+                    Text { text: "Ручной масштаб: целое число от 50 до 200%."; color: Theme.muted; font-size: 12px; }
+                    navigation-row := HorizontalLayout {
+                        height: 34px; spacing: 10px;
+                        navigation-toggle := CheckBox { text: "Левая панель"; checked <=> root.navigation; }
+                        navigation-picker := ComboBox { model: ["Страницы","Оглавление"]; current-index: root.outline ? 1 : 0; horizontal-stretch: 1;
+                            accessible-label: "Содержимое левой панели по умолчанию"; selected(v) => { root.outline = self.current-index == 1; } }
+                    }
+                    inspector-row := HorizontalLayout {
+                        height: 34px; spacing: 10px;
+                        inspector-toggle := CheckBox { text: "Сведения"; checked <=> root.inspector; }
+                        inspector-picker := ComboBox { model: ["Свойства","Комментарии"]; current-index: root.comments ? 1 : 0; horizontal-stretch: 1;
+                            accessible-label: "Режим панели сведений по умолчанию"; selected(v) => { root.comments = self.current-index == 1; } }
+                    }
+                    Text { text: "Применение обновит вид текущей вкладки. Изменения документов сохраняются отдельно через «Сохранить копию…»."; wrap: word-wrap; color: Theme.muted; font-size: 12px; }
+                    Text { text: root.notice; wrap: word-wrap; color: Theme.secondary; font-size: 12px; }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                defaults-button := Button { text: "Стандартные"; accessible-label: "Вернуть стандартные параметры в форму"; clicked => { root.defaults(); } }
+                cancel := Button { text: "Отмена"; clicked => { root.finished(false); } }
+                apply := Button { text: "Применить"; primary: true; enabled: root.valid; clicked => { root.finished(true); } }
+            }
+        }
+    }
+}

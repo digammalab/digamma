@@ -1,0 +1,3 @@
+accesskit_winit-0.33.2
+Apache-2.0
+https://github.com/AccessKit/accesskit

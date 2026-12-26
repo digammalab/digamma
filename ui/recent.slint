@@ -1,0 +1,95 @@
+import { Button, Tool, DialogCard } from "controls.slint";
+import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct RecentFile { title: string, path: string }
+
+export component RecentPanel inherits Rectangle {
+    in property <[RecentFile]> files;
+    in-out property <string> error;
+    callback choose();
+    callback create();
+    callback open(string);
+    callback forget(string);
+    callback close();
+    callback focus-start();
+    focus-start => { choose.focus(); }
+    background: Theme.paper;
+    border-radius: 15px;
+    clip: true;
+    TouchArea { }
+    panel := Rectangle {
+        width: min(776px,parent.width - 44px);
+        height: parent.height - 32px;
+        VerticalLayout {
+            spacing: 14px;
+            HorizontalLayout {
+                height: 38px; spacing: 10px;
+                Text { text: "Недавние файлы"; color: Theme.title; font-size: 21px; font-weight: 650; vertical-alignment: center; }
+                choose := Button { width: 162px; height: 36px; text: "Открыть файл…"; primary: true; icon: @image-url("icons/folder.svg"); clicked => { root.choose(); } }
+                Button { width: 162px; height: 36px; icon: @image-url("icons/md-note.svg"); text: "Новая заметка"; accessible-label: "Создать заметку Markdown"; clicked => { root.create(); } }
+                Tool { icon: @image-url("icons/close.svg"); accessible-label: "Закрыть недавние файлы"; clicked => { root.close(); } }
+            }
+            if root.files.length == 0 : Rectangle {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: center; spacing: 12px;
+                    Image { source: @image-url("icons/history.svg"); width: 42px; height: 42px; colorize: Theme.accent; }
+                    Text { text: "Здесь появятся открытые PDF, DjVu и Markdown"; font-size: 15px; color: Theme.secondary; horizontal-alignment: center; }
+                }
+            }
+            list := ScrollView {
+                visible: root.files.length > 0;
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, root.files.length * 66px);
+                for item[i] in root.files : Rectangle {
+                    x: 0px; y: i * 66px; width: max(0px,list.visible-width - 12px); height: 60px;
+                    background: area.has-hover || open-keys.has-focus ? Theme.selected : Theme.panel;
+                    border-color: Theme.accent; border-width: open-keys.has-focus ? 2px : 0px; border-radius: 11px;
+                    accessible-role: button; accessible-label: item.path;
+                    accessible-action-default => { root.open(item.path); }
+                    Image { x: 14px; y: 19px; width: 21px; height: 21px; source: @image-url("icons/file.svg"); colorize: Theme.accent; }
+                    Text { x: 48px; y: 10px; height: 20px; width: parent.width - 110px; text: item.title; color: Theme.title; font-size: 14px; font-weight: 600; overflow: elide; }
+                    Text { x: 48px; y: 32px; height: 18px; width: parent.width - 110px; text: item.path; color: Theme.muted; font-size: 12px; overflow: elide; }
+                    area := TouchArea { x: 0px; width: parent.width - 48px; mouse-cursor: pointer; clicked => { root.open(item.path); } }
+                    open-keys := FocusScope {
+                        width: 0px;
+                        changed has-focus => {
+                            if self.has-focus { list.content-y = clamp(list.content-y, -i * 66px, min(0px,list.visible-height - (i+1) * 66px)); }
+                        }
+                        key-pressed(ev) => {
+                            if ev.text == Key.Return || ev.text == Key.Space { root.open(item.path); return accept; }
+                            return reject;
+                        }
+                    }
+                    Tool {
+                        x: parent.width - 42px; y: 14px; width: 32px;
+                        icon: @image-url("icons/close.svg"); icon-size: 14px;
+                        accessible-label: "Убрать из истории " + item.title;
+                        clicked => { root.forget(item.path); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: 32px;
+                Text { text: "История хранится на этом компьютере"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                if root.files.length > 0 : Tool { text: "Очистить историю"; clicked => { root.forget(""); } }
+            }
+        }
+    }
+    if root.error != "" : Rectangle {
+        background: Theme.overlay;
+        TouchArea { }
+        DialogCard {
+            width: min(parent.width - 44px, 480px); height: min(parent.height - 16px,204px);
+            VerticalLayout {
+                padding: 20px; spacing: 12px;
+                Text { text: "Не удалось открыть файл"; color: Theme.title; font-size: 18px; font-weight: 600; }
+                Text { text: root.error; color: Theme.secondary; wrap: char-wrap; overflow: elide; min-width: 0px; vertical-stretch: 1; }
+                Button { text: "Понятно"; primary: true; clicked => { root.error = ""; root.focus-start(); } }
+            }
+        }
+    }
+}

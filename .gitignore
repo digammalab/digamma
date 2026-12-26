@@ -1,0 +1,15 @@
+/target/
+/dist/
+/vendor/pdfium/pdfium.dll
+*.log
+
+/pdfium.dll
+*.exe
+*.zip
+.env
+.env.*
+*.pem
+*.pfx
+*.key
+*.p12
+*.kdbx

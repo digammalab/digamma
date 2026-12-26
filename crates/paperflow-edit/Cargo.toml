@@ -1,0 +1,23 @@
+[package]
+name = "paperflow-edit"
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.92"
+license-file = "../../LICENSE.md"
+authors = ["Alexander Kraus <alxkraus@bk.ru>"]
+description = "Digamma PDF edit policy and owner-thread revision sessions"
+
+[dependencies]
+getrandom = "=0.4.3"
+lopdf = { version = "=0.47.0", default-features = false }
+pdfium-render = { version = "=0.9.4", default-features = false, features = ["pdfium_7881"] }
+ttf-parser = "=0.25.1"
+sha2 = "=0.11.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+serde_json = "=1.0.154"
+

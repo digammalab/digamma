@@ -1,0 +1,225 @@
+import { Theme } from "theme.slint";
+
+export struct PdfInk {
+    start:int, end:int, x:float, y:float, em:float, w:float,
+    top:float, bottom:float, stops:[float],
+    changed:bool, value:string, family:string, weight:int, italic:bool, ink:color
+}
+
+// The origin is the first baseline of the paragraph in the displayed PDF.
+// All measurements are logical pixels. No surface or padding behind the text.
+export component PageText inherits Rectangle {
+    in-out property <string> value;
+    in property <[PdfInk]> runs;
+    in property <bool> proof;
+    in property <length> depth;
+    in property <image> clean-page;
+    in property <length> page-w;
+    in property <length> page-h;
+    in property <length> page-x;
+    in property <length> page-y;
+    callback pick(float,float) -> int;
+    out property <bool> precise: runs.length > 0 && field.preedit-text == "" && !grab.pressed && !size-hit.pressed;
+    in property <length> em;
+    in property <length> leading;
+    in property <string> family;
+    in property <int> weight;
+    in property <bool> italic;
+    in property <color> ink;
+    in property <length> hit-x;
+    in property <length> hit-y;
+    in property <int> bytes;
+    in property <bool> busy;
+    out property <bool> focused: field.has-focus;
+    callback edited(string);
+    callback finish();
+    callback cancel();
+    callback motion(float,float,float);
+    callback reveal(length);
+    callback start();
+    callback resume();
+    resume => { field.focus(); }
+    callback shortcut(int);
+    shortcut(n) => {
+        if n == 0 {field.copy();}
+        if n == 1 {field.paste();}
+        if n == 2 {field.cut();}
+        if n == 3 {field.select-all();}
+    }
+
+    private property <length> dx: grab.pressed ? grab.mouse-x - grab.pressed-x : 0px;
+    private property <length> dy: grab.pressed ? grab.mouse-y - grab.pressed-y : 0px;
+    private property <length> dw: size-hit.pressed ? size-hit.mouse-x - size-hit.pressed-x : 0px;
+    // Slint includes the line-height factor in the font request. Read
+    // unscaled metrics from a separate item to keep the binding acyclic.
+    ruler := Text {
+        visible:false; width:0px; height:0px;
+        font-family:root.family; font-size:root.em; font-weight:root.weight; font-italic:root.italic;
+    }
+    private property <length> advance: max(1px,ruler.font-metrics.ascent - ruler.font-metrics.descent);
+    private property <length> baseline: ruler.font-metrics.ascent + (root.leading - root.advance)/2;
+    private property <float> line-scale: clamp(root.leading / root.advance, 0.5, 2.0);
+    private property <length> live-width: max(6px,root.width + root.dw);
+    height: max(root.leading,root.precise ? root.depth : metrics.preferred-height);
+    metrics := Text {
+        visible:false; text:root.value + (root.value == "" ? " " : "");
+        font-family:root.family; font-size:root.em; font-weight:root.weight; font-italic:root.italic;
+        width:root.live-width; wrap:word-wrap; line-height-factor:root.line-scale;
+    }
+    // Resolve the opening click against the actual shaped lines, including UTF-8.
+    private property <int> low;
+    private property <int> high;
+    private property <int> best;
+    private property <length> distance;
+    private property <length> cx;
+    private property <length> cy;
+    private property <bool> measuring;
+    function step(){
+        if low >= high {return;}
+        let mid = floor((low+high)/2);
+        field.set-selection-offsets(mid,mid);
+        let y = root.hit-y + root.baseline - root.cy;
+        let x = root.hit-x - root.cx;
+        let score = abs(x) + (y < 0px || y >= root.leading ? 10000px + abs(y) : 0px);
+        if score < distance {distance=score;best=field.cursor-position-byte-offset;}
+        if y >= root.leading || (y >= 0px && x > 0px) {low=mid+1;} else {high=mid;}
+    }
+    function four(){step();step();step();step();}
+    start => {
+        if !self.visible { return; }
+        measuring=true;
+        field.focus();
+        if root.precise {
+            let at=root.pick(root.hit-x / 1px,root.hit-y / 1px);
+            field.set-selection-offsets(at,at);
+            measuring=false;
+            return;
+        }
+        low=0;high=bytes+1;best=0;distance=10000000px;
+        four();four();four();four();four();
+        field.set-selection-offsets(best,best);
+        measuring=false;
+    }
+
+    frame := Rectangle {
+        x:root.dx - 4px; y:root.dy - root.baseline - 2px;
+        width:root.live-width + 8px; height:root.height+4px;
+        border-width:1px; border-radius:2px;
+        border-color:grab.has-hover || grab.pressed || size-hit.has-hover ? Theme.accent : Theme.accent.transparentize(0.35);
+        field := TextInput {
+            opacity:root.precise ? 0 : 1;
+            x:4px; y:2px; width:root.live-width; height:root.height;
+            single-line:false; wrap:word-wrap; vertical-alignment:top;
+            font-family:root.family; font-size:root.em; font-weight:root.weight; font-italic:root.italic;
+            line-height-factor:root.line-scale;
+            color:root.ink; selection-background-color:Theme.accent; selection-foreground-color:Theme.on-accent;
+            text <=> root.value;
+            read-only:root.busy;
+            accessible-label:"Текст абзаца PDF";
+            edited => {root.edited(self.text);}
+            cursor-position-changed(pos) => {
+                root.cx=pos.x; root.cy=pos.y;
+                if !root.measuring && self.has-focus && root.visible && !root.busy {
+                    root.reveal(root.y - root.baseline + pos.y);
+                }
+            }
+            key-pressed(ev) => {
+                if ev.modifiers.control && ev.text == Key.Return {
+                    if !root.busy {root.finish();}
+                    return accept;
+                }
+                if ev.text == Key.Escape {
+                    if !root.busy {root.cancel();}
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        // Keep the original page visible. During a keystroke mask only
+        // edited ink until the private PDF rendering replaces the draft.
+        for run[i] in root.runs : stripe := Rectangle {
+            visible:root.precise;
+            x:4px + run.x * 1px;
+            y:2px + root.baseline + run.y * 1px;
+            width:max(1px,run.w * 1px); height:1px;
+            private property <length> size:max(1px,run.em*1px);
+            private property <int> pos:field.cursor-position-byte-offset;
+            private property <int> lo:min(self.pos,field.anchor-position-byte-offset);
+            private property <int> hi:max(self.pos,field.anchor-position-byte-offset);
+            private property <length> from-x:run.stops[clamp(self.lo - run.start,0,run.stops.length - 1)]*1px;
+            private property <length> to-x:run.stops[clamp(self.hi - run.start,0,run.stops.length - 1)]*1px;
+            if run.changed && !root.proof : Rectangle {
+                x:-0.6px; y:run.top*1px - 1px; width:parent.width + 1.2px;
+                height:(run.bottom - run.top)*1px + 2px; clip:true;
+                Image {
+                    source:root.clean-page; image-fit:contain;
+                    x:root.page-x - run.x*1px - parent.x;
+                    y:root.page-y - run.y*1px - parent.y;
+                    width:root.page-w; height:root.page-h;
+                }
+            }
+            if run.changed && !root.proof : Text {
+                x:0; y:-self.font-metrics.ascent;
+                font-size:stripe.size; font-family:run.family; font-weight:run.weight; font-italic:run.italic;
+                text:run.value; color:run.ink;
+                width: max(stripe.width,run.stops[run.stops.length - 1]*1px) + 2px;
+                height:stripe.size*1.5; vertical-alignment:top;
+            }
+            if stripe.hi > run.start && stripe.lo < run.end && stripe.lo != stripe.hi : Rectangle {
+                x:stripe.from-x; y:-stripe.size*0.86; width:max(1px,stripe.to-x - stripe.from-x); height:stripe.size*1.1;
+                background:Theme.accent.transparentize(0.73);
+            }
+            if field.has-focus && stripe.lo == stripe.hi && stripe.pos >= run.start
+                 && (i + 1 >= root.runs.length || stripe.pos < root.runs[i + 1].start) : Rectangle {
+                x:stripe.from-x; width:1.5px; y:-stripe.size*0.9; height:stripe.size*1.12; background:Theme.accent;
+            }
+        }
+        TouchArea {
+            x:4px; y:2px; width:root.live-width; height:root.height;
+            enabled:root.precise && !root.busy; mouse-cursor:text;
+            private property <int> mark;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                    field.focus();
+                    let at=root.pick(self.mouse-x/1px,(self.mouse-y - root.baseline)/1px);
+                    self.mark=ev.modifiers.shift ? field.anchor-position-byte-offset : at;
+                    field.set-selection-offsets(self.mark,at);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    let at=root.pick(self.mouse-x/1px,(self.mouse-y - root.baseline)/1px);
+                    field.set-selection-offsets(self.mark,at);
+                }
+            }
+        }
+        Rectangle {
+            x:(parent.width - self.width)/2; y:-3px; width:min(30px,parent.width * 0.6); height:7px;
+            border-radius:4px; background:Theme.accent;
+            for k in 3 : Rectangle { x:parent.width/2 - 6px + k*5px; y:2.5px; width:2px; height:2px; border-radius:1px; background:Theme.on-accent; }
+        }
+        Rectangle {
+            x:parent.width - 4px; y:(parent.height - self.height)/2;
+            width:7px; height:min(18px,parent.height * 0.65); border-radius:4px;
+            background:Theme.accent; border-width:1px; border-color:white;
+        }
+    }
+    grab := TouchArea {
+        x:-4px; y:-root.baseline - 11px; height:11px; width:root.width + 8px;
+        enabled:!root.busy; mouse-cursor:move;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                root.motion((self.mouse-x - self.pressed-x)/1px,(self.mouse-y - self.pressed-y)/1px,0);
+            }
+        }
+    }
+    size-hit := TouchArea {
+        x:root.width - 2px; y:-root.baseline; width:12px; height:root.height;
+        enabled:!root.busy; mouse-cursor:ew-resize;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                root.motion(0,0,(self.mouse-x - self.pressed-x)/1px);
+            }
+        }
+    }
+}

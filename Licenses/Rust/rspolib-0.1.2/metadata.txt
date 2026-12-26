@@ -1,0 +1,3 @@
+rspolib-0.1.2
+MIT
+https://github.com/mondeja/rspolib

@@ -1,0 +1,62 @@
+import { Button, DialogCard } from "controls.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+export component RecoveryPanel inherits Rectangle {
+    in property <[string]> items;
+    in-out property <int> index;
+    in property <string> details;
+    in property <string> notice;
+    in property <bool> busy;
+    in property <bool> available;
+    in property <bool> attention;
+    in property <bool> confirming;
+    callback selected(int);
+    callback close();
+    callback restore();
+    callback erase();
+    callback retry();
+    callback focus-cancel();
+    focus-cancel => { later.focus(); }
+    callback step-focus(bool);
+    function can-focus(i:int)->bool {
+        return !root.busy && (i==4 || (i==1 && root.attention && !root.confirming) || (root.available && (i==2 || (!root.confirming && (i==0 || i==3)))));
+    }
+    function focus-at(i:int) {
+        if i==0 { picker.focus(); } else if i==1 { retry-button.focus(); }
+        else if i==2 { erase-button.focus(); } else if i==3 { restore-button.focus(); } else { later.focus(); }
+    }
+    step-focus(backwards) => {
+        let current=picker.has-focus?0:(retry-button.has-focus?1:(erase-button.has-focus?2:(restore-button.has-focus?3:4)));
+        let next=mod(current+(backwards?4:1),5);
+        let b=mod(next+(backwards?4:1),5);
+        let c=mod(b+(backwards?4:1),5);
+        let d=mod(c+(backwards?4:1),5);
+        let e=mod(d+(backwards?4:1),5);
+        root.focus-at(root.can-focus(next)?next:(root.can-focus(b)?b:(root.can-focus(c)?c:(root.can-focus(d)?d:e))));
+    }
+    background: Theme.overlay;
+    TouchArea {}
+    DialogCard {
+        width:min(600px,parent.width - 32px); height:min(500px,parent.height - 32px);
+        x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
+        VerticalLayout {
+            padding:20px;spacing:14px;
+            Text {text:root.confirming?"Удалить резервный снимок?":"Восстановление PDF";color:Theme.title;font-size:19px;font-weight:600;}
+            Text {text:"Подтверждённая версия откроется отдельной PDF-копией, после чего снимок очистится. Исходник не перезаписывается; черновики, превью и Undo/Redo не восстанавливаются.";wrap:word-wrap;color:Theme.secondary;font-size:12px;}
+            picker:=ComboBox {model:root.items;current-index<=>root.index;enabled:root.available&&!root.busy&&!root.confirming;accessible-label:"Незавершённые PDF-снимки";selected(v)=>{root.selected(self.current-index);}}
+            ScrollView {
+                vertical-stretch:1;horizontal-scrollbar-policy:always-off;content-width:self.visible-width;
+                content-height:max(self.visible-height,description.preferred-height+16px);
+                description:=Text {width:parent.visible-width;y:8px;text:root.available?root.details:"Нет доступных снимков прошлого запуска. Подтверждённые правки этого запуска сохраняются в фоне. Доступно до четырёх документов с учётом памяти компьютера.";wrap:word-wrap;color:Theme.secondary;font-size:12px;}
+            }
+            Text {text:root.confirming?"Будут очищены обе резервные версии этого снимка. Исходный PDF и сохранённые копии останутся." : root.notice;wrap:word-wrap;color:root.attention||root.confirming?Theme.warning:Theme.secondary;font-size:12px;}
+            retry-button:=Button {text:"Повторить сохранение снимков";visible:root.attention&&!root.confirming;enabled:!root.busy;clicked=>{root.retry();}}
+            HorizontalLayout {
+                spacing:8px;
+                later:=Button {text:root.confirming?"Отмена":"Позже";enabled:!root.busy;clicked=>{root.close();}}
+                erase-button:=Button {text:root.confirming?"Удалить снимок":"Удалить…";enabled:root.available&&!root.busy;clicked=>{root.erase();}}
+                restore-button:=Button {text:root.busy?"Проверяем…":"Восстановить копию…";primary:true;enabled:root.available&&!root.busy&&!root.confirming;clicked=>{root.restore();}}
+            }
+        }
+    }
+}

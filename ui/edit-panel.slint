@@ -1,0 +1,272 @@
+import { Button, Tool, Divider } from "controls.slint";
+import { ComboBox, LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component EditPanel inherits Rectangle {
+    in property <int> tool;
+    in property <bool> modified;
+    callback tool-select(int);
+    in property <bool> compact;
+    in property <bool> editing;
+    in property <bool> djvu;
+    in property <bool> busy;
+    in property <bool> selected;
+    in property <bool> text-available;
+    in property <bool> mode-available: true;
+    in property <bool> has-issue;
+    callback copy-diagnostics();
+    in property <bool> dirty;
+    in property <bool> can-preview;
+    in property <bool> can-apply;
+    in property <bool> has-candidate;
+    in property <bool> removing-annotation;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <int> undo-steps;
+    in property <int> redo-steps;
+    in property <string> notice;
+    in property <string> assessment;
+    in-out property <string> replacement;
+    in property <[string]> fonts;
+    in-out property <int> font-index;
+    in-out property <string> font-size-text;
+    in-out property <string> color-text;
+    in-out property <string> offset-x;
+    in-out property <string> offset-y;
+    in-out property <int> color-index;
+    in property <color> color-sample;
+    private property <bool> show-format: false;
+    changed selected => {root.tip=""; if !root.selected { root.show-format = false; } }
+    private property <bool> format-visible: root.selected && root.show-format;
+    private property <length> object-row: root.selected && root.tool == 0 ? 38px : 0px;
+    private property <bool> extra-notice: root.has-issue || root.tool == 2;
+    private property <length> notice-height: root.has-issue ? (root.width < 850px ? 62px : 46px) : 28px;
+    out property <length> content-height: 48px + object-row + (format-visible ? 40px : 0px) + (extra-notice ? notice-height : 0px);
+    callback return-focus();
+    out property <bool> input-focused: replacement-input.has-focus || size-input.has-focus || color-input.has-focus || x-input.has-focus || y-input.has-focus;
+    out property <bool> font-picker-focused: root.editing && font-picker.has-focus;
+    callback mode(bool);
+    callback changed(string);
+    callback preview();
+    callback apply();
+    callback cancel();
+    in property <bool> revisable;
+    callback revise();
+    callback history(bool);
+    callback font(int);
+    callback size(string);
+    callback changed-color(string);
+    callback color-preset(int);
+    callback position(int, string);
+    callback focus-field();
+    focus-field => { replacement-input.focus(); replacement-input.select-all(); }
+    callback field-action(int);
+    field-action(action) => {
+        if size-input.has-focus {
+            if action == 0 { size-input.copy(); }
+            if action == 1 { size-input.paste(); }
+            if action == 2 { size-input.cut(); }
+            if action == 3 { size-input.select-all(); }
+        } else if color-input.has-focus {
+            if action == 0 { color-input.copy(); }
+            if action == 1 { color-input.paste(); }
+            if action == 2 { color-input.cut(); }
+            if action == 3 { color-input.select-all(); }
+        } else if x-input.has-focus {
+            if action == 0 { x-input.copy(); }
+            if action == 1 { x-input.paste(); }
+            if action == 2 { x-input.cut(); }
+            if action == 3 { x-input.select-all(); }
+        } else if y-input.has-focus {
+            if action == 0 { y-input.copy(); }
+            if action == 1 { y-input.paste(); }
+            if action == 2 { y-input.cut(); }
+            if action == 3 { y-input.select-all(); }
+        } else {
+            if action == 0 { replacement-input.copy(); }
+            if action == 1 { replacement-input.paste(); }
+            if action == 2 { replacement-input.cut(); }
+            if action == 3 { replacement-input.select-all(); }
+        }
+    }
+    background: Theme.paper;
+    clip:true;
+    out property <string> tip;
+    out property <length> tip-x;
+    function describe(on:bool, message:string, x:length) {
+        if on {root.tip=message;root.tip-x=x;}
+        else if root.tip == message {root.tip="";}
+    }
+    changed visible => {root.tip="";}
+    Rectangle { y:0px; height:1px; background:Theme.line; }
+    modes := HorizontalLayout {
+        x:12px; y:8px; width: self.preferred-width; height:32px;
+        spacing:2px; cross-axis-alignment:center;
+        for label[i] in ["Абзац","Объект","Корректор"] : Tool {
+            text: root.width >= 1060px || (root.width >= 805px && self.active) ? label : "";
+            icon: i == 0 ? @image-url("icons/menu-format.svg") : i == 1 ? @image-url("icons/menu-select-all.svg") : @image-url("icons/menu-scan.svg");
+            icon-size:16px; label-size:12px;
+            accessible-label:label;
+            active:root.tool == (i == 0 ? 1 : i == 1 ? 0 : 2);
+            enabled: self.active || (!root.busy && !root.modified && !root.has-candidate);
+            changed hovered => { root.describe(self.hovered, i == 0 ? "Правка абзаца на странице" : i == 1 ? "Правка отдельного фрагмента" : "Корректор для скана",self.absolute-position.x); }
+            clicked => { if !self.active { root.tool-select(i == 0 ? 1 : i == 1 ? 0 : 2); } }
+        }
+        Rectangle {width:6px;}
+        Divider {}
+        Rectangle {width:4px;}
+        Tool {
+            icon:@image-url("icons/undo.svg"); enabled:root.can-undo;
+            accessible-label: "Отменить последнее изменение PDF (Ctrl+Z)";
+            changed hovered => { root.describe(self.hovered, "Отменить · Ctrl+Z",self.absolute-position.x); }
+            clicked=>{root.history(false);}
+        }
+        Tool {
+            icon:@image-url("icons/redo.svg"); enabled:root.can-redo;
+            accessible-label: "Повторить изменение PDF (Ctrl+Y)";
+            changed hovered => { root.describe(self.hovered, "Повторить · Ctrl+Y",self.absolute-position.x); }
+            clicked=>{root.history(true);}
+        }
+        Rectangle {width:4px;}
+        Divider {}
+    }
+    actions := HorizontalLayout {
+        x:parent.width - self.width - 12px; y:8px; width:self.preferred-width; height:32px;
+        spacing:5px; cross-axis-alignment:center;
+        if root.revisable : Button { text:"Изменить ответ"; clicked=>{root.revise();} }
+        if root.selected || root.has-candidate || root.busy : Tool {
+            icon:@image-url("icons/close.svg");
+            accessible-label:"Отменить правку (Esc)";
+            changed hovered => { root.describe(self.hovered, "Отменить правку · Esc",self.absolute-position.x); }
+            clicked=>{root.cancel();}
+        }
+        if root.selected : Button {
+            text:"Готово"; primary:true;
+            enabled: !root.busy && (root.can-apply || root.can-preview || (!root.modified && root.tool != 0));
+            accessible-label:"Применить правку (Ctrl+Enter)";
+            changed hovered => { root.describe(self.hovered, "Применить · Ctrl+Enter",self.absolute-position.x); }
+            clicked=>{if root.can-apply {root.apply();} else {root.preview();}}
+        }
+    }
+    area := Rectangle {
+        x:modes.x + modes.width + 12px; y:8px; height:32px;
+        width:max(0px,actions.x - self.x - 8px);
+        if !root.selected : Text {
+            text:root.has-issue ? "Правка приостановлена" : root.notice;
+            color:root.dirty ? Theme.accent : Theme.secondary; font-size:12px;
+            vertical-alignment:center; overflow:elide;
+        }
+        size-box := Rectangle {
+            visible:root.selected;
+            property <length> side: root.width >= 880px ? 28px : 0px;
+            x:parent.width - 80px - self.width; width: (root.width < 750px ? 54px : 66px) + 2*self.side;
+            y:1px; height:30px;
+            background:Theme.panel; border-color:size-input.has-focus ? Theme.accent : Theme.line; border-width:1px; border-radius:7px;
+            if size-box.side>0px : Tool {
+                x:0px; y:0px; width:size-box.side; height:30px;
+                icon:@image-url("icons/minus.svg"); icon-size:14px; enabled:root.text-available && !root.busy;
+                accessible-label:"Уменьшить шрифт на пункт";
+                clicked=>{root.size(max(1,root.font-size-text.to-float() - 1) + "");}
+            }
+            if size-box.side>0px : Tool {
+                x:parent.width - size-box.side; y:0px; width:size-box.side; height:30px;
+                icon:@image-url("icons/plus.svg"); icon-size:14px; enabled:root.text-available && !root.busy;
+                accessible-label:"Увеличить шрифт на пункт";
+                clicked=>{root.size(min(144,root.font-size-text.to-float() + 1) + "");}
+            }
+            size-input := TextInput {
+                x:size-box.side + 3px; width:parent.width - 21px - size-box.side * 2; color:Theme.text; font-size:13px;
+                vertical-alignment:center; horizontal-alignment:center;
+                text <=> root.font-size-text; enabled:root.text-available && !root.busy;
+                accessible-label:"Размер шрифта в пунктах";
+                edited=>{root.size(self.text);}
+                accepted=>{root.return-focus();}
+            }
+            Text { text:"пт"; color:Theme.muted; font-size:11px; vertical-alignment:center; x:parent.width - size-box.side - 18px; width:18px; }
+        }
+        font-picker := ComboBox {
+            visible:root.selected;
+            x:0px; width:max(36px,size-box.x - 8px); height:30px; y:1px;
+            model:root.fonts; current-index <=> root.font-index;
+            enabled:root.text-available && !root.busy && root.fonts.length>1;
+            accessible-label:"Шрифт текста PDF";
+            selected(value)=>{root.font(self.current-index);}
+        }
+        color-tool := Tool {
+            visible:root.selected; x:size-box.x + size-box.width + 5px;
+            width:34px; height:32px; active:root.show-format && color-input.has-focus;
+            enabled:root.text-available && !root.busy;
+            accessible-label:"Цвет текста";
+            changed hovered => { root.describe(self.hovered, "Цвет текста",self.absolute-position.x); }
+            clicked=>{root.show-format = true; color-input.focus(); color-input.select-all();}
+            Text { text:"A"; font-size:15px; font-weight:600; color:Theme.text; horizontal-alignment:center; y:3px; height:18px; }
+            Rectangle { x:8px; width:18px; y:22px; height:5px; border-radius:2px; background:root.color-sample; border-width:1px; border-color:Theme.line; }
+        }
+        more := Tool {
+            visible:root.selected; width:32px; height:32px; x:parent.width - self.width;
+            icon:@image-url("icons/settings.svg"); icon-size:16px;
+            accessible-label:"Цвет и точное положение текста";
+            changed hovered => { root.describe(self.hovered, "Цвет и положение",self.absolute-position.x); } active:root.show-format;
+            clicked=>{root.show-format = !root.show-format;}
+        }
+    }
+    replacement-input := LineEdit {
+        visible:root.selected && root.tool == 0;
+        x:14px; y:48px; width:parent.width - 28px; height:32px;
+        text <=> root.replacement; accessible-label:"Новый текст выбранного объекта";
+        enabled:root.editing && root.text-available && (!root.busy || root.can-preview);
+        accepted=>{if root.can-apply {root.apply();} else if root.can-preview {root.preview();}}
+        edited(value)=>{root.changed(value);}
+    }
+    details := Rectangle {
+        visible:root.format-visible; height:40px; background:Theme.panel;
+        y:48px + root.object-row;
+        HorizontalLayout {
+            x:12px; width:parent.width - 24px; height:40px;
+            spacing:6px; cross-axis-alignment:center;
+            Tool {text:"Сброс"; label-size:11px; accessible-label:"Исходный цвет"; clicked=>{root.color-preset(0);} }
+            for shade[i] in [#000000,#dc2626,#d97706,#16803d,#2563eb,#7c3aed,#ffffff] : Rectangle {
+                width:22px; height:22px; border-radius:11px;
+                background:shade; border-width:root.color-index == i+1 ? 3px : 1px;
+                border-color:root.color-index == i+1 ? Theme.accent : Theme.line;
+                if root.color-index == i+1 : Rectangle { x:2px; y:2px; width:18px; height:18px; border-radius:9px; border-width:2px; border-color:Theme.paper; }
+                TouchArea {mouse-cursor:pointer; enabled:!root.busy; clicked=>{root.color-preset(i+1);}}
+            }
+            color-input := LineEdit {
+                width:92px; height:28px; text <=> root.color-text; enabled:root.text-available && !root.busy;
+                accessible-label:"Цвет текста HEX"; edited(v)=>{root.changed-color(v);}
+            }
+            Divider {}
+            Text { text:"X"; color:Theme.secondary; font-size:12px; }
+            x-input := LineEdit {
+                width:70px; height:28px; text <=> root.offset-x;
+                enabled:root.text-available && !root.busy; accessible-label:"Вправо, пт";
+                edited(v)=>{root.position(0,v);}
+            }
+            Text { text:"Y"; color:Theme.secondary; font-size:12px; }
+            y-input := LineEdit {
+                width:70px; height:28px; text <=> root.offset-y;
+                enabled:root.text-available && !root.busy; accessible-label:"Вниз, пт";
+                edited(v)=>{root.position(1,v);}
+            }
+            Text { text:"пт"; color:Theme.secondary; font-size:12px; }
+            Rectangle {horizontal-stretch:1; min-width:0px;}
+            Tool { icon:@image-url("icons/close.svg"); accessible-label:"Скрыть параметры";clicked=>{root.show-format=false;} }
+        }
+    }
+    if root.extra-notice : Rectangle {
+        y:48px + root.object-row + (root.format-visible ? 40px : 0px); height:root.notice-height;
+        background:Theme.panel;
+        Text {
+            x:16px; width:parent.width - (root.has-issue ? 145px : 30px);
+            text:root.has-issue ? root.notice : "Корректор закроет участок белым. Исходные данные останутся в PDF.";
+            wrap:word-wrap; overflow:elide; color:root.has-issue ? Theme.error : Theme.warning; font-size:12px; vertical-alignment:center;
+        }
+        if root.has-issue : Tool {
+            x:parent.width - 126px; y:(parent.height - 30px)/2; height:30px;
+            icon:@image-url("icons/copy.svg"); text:"Диагностика"; label-size:11px;
+            clicked=>{root.copy-diagnostics();}
+        }
+    }
+    Rectangle {y:parent.height - 1px; height:1px; background:Theme.line;}
+}

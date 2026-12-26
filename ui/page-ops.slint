@@ -1,0 +1,164 @@
+import { Button, Tool } from "controls.slint";
+import { Theme } from "theme.slint";
+import { CheckBox, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
+
+export struct PagePart { label: string, range-text: string, rotation: int, location: string }
+
+component PageRange inherits LineEdit {
+    key-pressed(event) => {
+        if event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt {
+            if event.text.to-lowercase() == "ф" || event.text.to-lowercase() == "a" { root.select-all(); return accept; }
+            if event.text.to-lowercase() == "с" || event.text.to-lowercase() == "c" { root.copy(); return accept; }
+            if event.text.to-lowercase() == "м" || event.text.to-lowercase() == "v" { root.paste(); return accept; }
+            if event.text.to-lowercase() == "ч" || event.text.to-lowercase() == "x" { root.cut(); return accept; }
+        }
+        return reject;
+    }
+}
+
+export component PageWindow inherits Window {
+    title: "Управление страницами — Digamma";
+    icon: Theme.brand;
+    min-width: 640px; min-height: root.mode == 5 ? 314px : 456px; preferred-width: root.mode == 5 ? 660px : 760px; preferred-height: root.mode == 5 ? 328px : 540px;
+    background: Theme.panel;
+    in property <bool> dark;
+    in property <int> accent;
+    in property <int> current;
+    in property <int> total;
+    in property <string> filename;
+    in property <string> location;
+    in property <string> order-summary;
+    in-out property <int> mode;
+    out property <bool> assemble: root.mode == 1;
+    in-out property <string> ranges;
+    in-out property <string> first;
+    in-out property <string> second;
+    in-out property <string> owner;
+    in-out property <string> repeat-owner;
+    changed mode => {root.owner = ""; root.repeat-owner = ""; root.reset-status();}
+    in-out property <[PagePart]> parts;
+    in-out property <string> turn-range;
+    in-out property <int> turn-index: 1;
+    in-out property <bool> allow-loss;
+    in property <bool> busy;
+    in property <string> status;
+    in property <bool> problem;
+    in property <bool> saved;
+    callback add();
+    callback action(int, int);
+    callback save();
+    callback open-copy();
+    callback reset-status();
+    public function apply-theme() {
+        Theme.dark = root.dark;
+        Theme.tint = root.accent;
+        Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    VerticalLayout {
+        padding: 18px; spacing: 12px;
+        HorizontalLayout {
+            height: 34px; spacing: 6px; cross-axis-alignment: center;
+            if root.mode == 5 : Text { text: "Новый порядок страниц"; color: Theme.title; font-size: 17px; font-weight: 600; }
+            if root.mode != 5 : ComboBox {
+                model: ["Повернуть страницы","Объединить или извлечь","Разделить PDF","Поменять страницы местами","Защитить от правки"];
+                current-index <=> root.mode; enabled: !root.busy; width: 270px; accessible-label: "Действие с PDF";
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.assemble : Button { text: "Добавить PDF"; icon: @image-url("icons/plus.svg"); enabled: !root.busy; clicked => { root.add(); } }
+        }
+        Text { text: root.assemble ? "Порядок файлов и страниц" : root.filename + "  ·  " + root.total + " стр."; font-weight: 600; font-size: 18px; color: Theme.title; overflow: elide; }
+        Text { text: ["В копии останутся все страницы. Повернутся только указанные листы.",
+            "Укажите номера через запятую или диапазон, например 5–3, 1. Звёздочка означает все страницы.",
+            "Разделите группы страниц точкой с запятой. Для каждой группы появится отдельный PDF в выбранной папке.",
+            "Введите два разных номера. Остальные страницы сохранят свой порядок.",
+            "Копия откроется без пароля. Чтение, печать и копирование текста разрешены. Изменения ограничены в программах, которые соблюдают разрешения PDF.",
+            "Исходные номера в порядке миниатюр на момент открытия окна. Все страницы, закладки и пометки останутся в копии."][root.mode];
+               color: Theme.secondary; font-size: 13px; wrap: word-wrap; }
+        if root.mode >= 2 : VerticalLayout {
+            spacing: 10px;
+            if root.mode == 5 : LineEdit { text: root.order-summary; read-only: true; accessible-label: "Порядок исходных страниц"; }
+            if root.mode == 2 : PageRange {text <=> root.ranges; placeholder-text: "Например 1–3; 4–6; 7"; accessible-label: "Группы страниц"; enabled: !root.busy; edited(v)=>{root.reset-status();}}
+            if root.mode == 3 : HorizontalLayout {
+                spacing: 10px;
+                PageRange {text <=> root.first; accessible-label: "Первая страница"; enabled: !root.busy; edited(v)=>{root.reset-status();}}
+                PageRange {text <=> root.second; accessible-label: "Вторая страница"; enabled: !root.busy; edited(v)=>{root.reset-status();}}
+            }
+            if root.mode == 4 : LineEdit { text <=> root.owner; input-type: password; accessible-label: "Пароль владельца"; placeholder-text: "Пароль владельца · минимум 8 символов"; enabled: !root.busy; edited(v)=>{root.reset-status();}}
+            if root.mode == 4 : LineEdit { text <=> root.repeat-owner; input-type: password; accessible-label: "Повтор пароля"; placeholder-text: "Повторите пароль"; enabled: !root.busy; edited(v)=>{root.reset-status();}}
+            if root.mode == 4 : Text {text: "Сохраните пароль отдельно. Digamma не запоминает его. Для последующих правок сохраните исходный PDF."; color:Theme.secondary; font-size:13px; wrap:word-wrap;}
+            Rectangle { vertical-stretch: 1; }
+        }
+        if root.mode == 0 : Rectangle {
+            vertical-stretch: 1; background: Theme.paper; border-radius: 14px;
+            VerticalLayout {
+                padding: 18px; spacing: 9px;
+                HorizontalLayout {
+                    spacing: 8px; height: 24px; cross-axis-alignment: center;
+                    Image { source: @image-url("icons/file.svg"); width: 18px; height: 18px; colorize: Theme.accent; }
+                    Text { horizontal-stretch: 1; text: root.filename; overflow: elide; min-width: 0px; font-size: 15px; font-weight: 600; color: Theme.title; }
+                    Text { text: "Страниц · " + root.total; color: Theme.secondary; font-size: 12px; }
+                }
+                Text { text: root.location; color: Theme.muted; overflow: elide; min-width: 0px; font-size: 12px; }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 10px; height: 34px; cross-axis-alignment: center;
+                    Text { text: "Страницы"; font-size: 13px; color: Theme.secondary; }
+                    PageRange { text <=> root.turn-range; enabled: !root.busy; accessible-label: "Страницы для поворота"; edited(v) => { root.reset-status(); } }
+                    Button { text: "Текущая · " + root.current; enabled: !root.busy; clicked => { root.turn-range = "" + root.current; root.reset-status(); } }
+                    Button { text: "Все"; enabled: !root.busy; clicked => { root.turn-range = "*"; root.reset-status(); } }
+                }
+                HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    for label[i] in ["90° вправо", "180°", "90° влево"] : Button {
+                        text: label; active: root.turn-index == i+1; enabled: !root.busy; horizontal-stretch: 1;
+                        clicked => { root.turn-index = i+1; root.reset-status(); }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+        if root.assemble : ListView {
+            vertical-stretch: 1; min-height: 100px;
+            for part[i] in root.parts : Rectangle {
+                height: 116px; width: parent.visible-width;
+                Rectangle {
+                    x: 2px; y: 4px; width: parent.width - 4px; height: parent.height - 8px;
+                    background: Theme.paper; border-radius: 12px;
+                    VerticalLayout {
+                        padding: 11px; spacing: 4px;
+                        HorizontalLayout {
+                            height: 30px; spacing: 6px; cross-axis-alignment: center;
+                            Text { horizontal-stretch: 1; text: (i+1) + "  ·  " + part.label; color: Theme.title; font-size: 14px; font-weight: 600; overflow: elide; min-width: 0px; }
+                            Button { text: "Выше"; flat: true; enabled: !root.busy && i > 0; clicked => { root.action(i,-1); } }
+                            Button { text: "Ниже"; flat: true; enabled: !root.busy && i+1 < root.parts.length; clicked => { root.action(i,1); } }
+                            Button { width: 30px; icon: @image-url("icons/close.svg"); accessible-label: "Исключить " + part.label; danger: true; enabled: !root.busy && root.parts.length > 1; clicked => { root.action(i,0); } }
+                        }
+                        HorizontalLayout {
+                            height: 34px; spacing: 8px; cross-axis-alignment: center;
+                            Text { text: "Страницы"; font-size: 12px; color: Theme.secondary; }
+                            PageRange { text: part.range-text; horizontal-stretch: 1; enabled: !root.busy; accessible-label: "Страницы · " + part.label;
+                                edited(v) => { part.range-text = v; root.reset-status(); } }
+                            ComboBox { width: 166px; model: ["Без поворота","90° вправо","180°","90° влево"]; current-index: part.rotation; enabled: !root.busy;
+                                selected(v) => { part.rotation = self.current-index; root.reset-status(); } }
+                        }
+                        Text { text: part.location; color: Theme.muted; overflow: elide; min-width: 0px; font-size: 11px; }
+                    }
+                }
+            }
+        }
+        if root.mode >= 1 && root.mode <= 2 : CheckBox {
+            text: "Разрешить пропуск закладок, меток и ссылок на исключённые страницы";
+            checked <=> root.allow-loss; enabled: !root.busy;
+            toggled => { root.reset-status(); }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        Text { text: root.status != "" ? root.status : root.mode >= 2 ? "Работаем с файлом на диске. Существующие файлы не заменяются." : root.assemble ? "Берутся файлы с диска. В новый PDF войдут выбранные листы и их пометки." : "Для выбора нескольких страниц укажите номера или диапазоны, например 1, 3–5.";
+               height: 42px; wrap: word-wrap; overflow: elide; color: root.problem ? Theme.error : Theme.secondary; font-size: 13px; vertical-alignment: center; }
+        HorizontalLayout {
+            height: 36px; spacing: 8px; cross-axis-alignment: center;
+            Text { horizontal-stretch: 1; text: "Исходные файлы сохранятся"; font-size: 12px; color: Theme.muted; min-width: 0px; overflow: elide; }
+            if root.saved : Button { text: root.mode == 2 ? "Открыть первую" : "Открыть копию"; clicked => { root.open-copy(); } }
+            Button { text: root.busy ? "Сохраняем…" : root.mode == 2 ? "Разделить…" : "Сохранить копию…"; primary: true; enabled: !root.busy; icon: @image-url("icons/save.svg"); clicked => { root.save(); } }
+        }
+    }
+}

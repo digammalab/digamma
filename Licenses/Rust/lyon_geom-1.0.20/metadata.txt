@@ -1,0 +1,3 @@
+lyon_geom-1.0.20
+MIT OR Apache-2.0
+https://github.com/nical/lyon

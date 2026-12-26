@@ -1,0 +1,41 @@
+// Window chrome only. PDF content, search marks and author colours are independent.
+export global Theme {
+    out property <length> toolbar-height: 52px;
+    out property <length> footer-height: 48px;
+    out property <length> find-height: 76px;
+    out property <color> current-hit: #ffae4580;
+    out property <color> other-hit: #ffe34d70;
+    out property <color> hit-border: #c96f0d;
+    in-out property <bool> dark;
+    in-out property <int> tint;
+    out property <image> brand: tint == 1 ? @image-url("icons/iris.svg") : tint == 2 ? @image-url("icons/blue.svg") : tint == 3 ? @image-url("icons/berry.svg") : @image-url("icons/brand.svg");
+    out property <color> start: dark ? (tint == 1 ? #222448 : tint == 2 ? #153358 : tint == 3 ? #462538 : #0d372b)
+                                    : (tint == 1 ? #c0d7ff : tint == 2 ? #aed5fa : tint == 3 ? #fac4d1 : #b5e9d1);
+    out property <color> finish: dark ? (tint == 1 ? #422740 : tint == 2 ? #222849 : tint == 3 ? #382641 : #153633)
+                                     : (tint == 1 ? #f8d3dd : tint == 2 ? #d6ccff : tint == 3 ? #fcd9b6 : #def3ce);
+    out property <brush> frame: @linear-gradient(112deg, start 0%, finish 100%);
+    out property <color> title: dark ? #faf8ff : tint == 1 ? #22213b : #1c302b;
+    out property <color> text: dark ? #e9e9f4 : tint == 1 ? #323249 : #293a36;
+    out property <color> secondary: dark ? #c7c9dc : #4b4d65;
+    out property <color> muted: dark ? #b7bbcf : #575970;
+    out property <color> accent: dark ? (tint == 1 ? #c3b4ff : tint == 2 ? #90caff : tint == 3 ? #ffabc5 : #79e2ad)
+                                     : (tint == 1 ? #5139ba : tint == 2 ? #134eaa : tint == 3 ? #9b214e : #066842);
+    out property <color> on-accent: dark ? #171727 : #ffffff;
+    out property <color> error: dark ? #ff9f9e : #a42138;
+    out property <color> warning: dark ? #ffcd84 : #804405;
+    out property <color> paper: dark ? #20212b : #ffffff;
+    out property <color> canvas: dark ? #13141d : tint == 1 ? #edeef6 : #edf1ef;
+    out property <color> panel: dark ? #252634 : tint == 1 ? #f9f9ff : #f7faf9;
+    out property <color> search: dark ? #22232f : tint == 1 ? #f7f7ff : #f3f8f6;
+    out property <color> row: dark ? #303140 : tint == 1 ? #f1f1f9 : #eef4f1;
+    out property <color> selected: dark ? (tint == 1 ? #363052 : tint == 2 ? #203653 : tint == 3 ? #48283b : #174435)
+                                       : (tint == 1 ? #ebe8ff : tint == 2 ? #e1eeff : tint == 3 ? #ffe6ee : #daf5e6);
+    out property <color> line: dark ? #414356 : tint == 1 ? #dedfea : #dbe4e0;
+    out property <color> hover: dark ? #ffffff14 : #31295a0f;
+    out property <color> pressed: dark ? #ffffff22 : #2724421a;
+    out property <color> overlay: dark ? #050613a8 : #18152f62;
+    out property <color> inactive-tab: dark ? #ffffff0c : #ffffff36;
+    out property <color> tab-hover: dark ? #ffffff20 : #ffffff90;
+    out property <color> hint: #25233c;
+    out property <color> disabled: dark ? #a7a9be : #727386;
+}
