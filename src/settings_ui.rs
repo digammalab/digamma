@@ -39,6 +39,8 @@ pub fn show(ui: &AppWindow, p: &Preferences) {
     pick_fonts(ui, &p.md_read_font, &p.md_edit_font);
     ui.set_settings_read_size(i32::from(p.md_read_size) - 12);
     ui.set_settings_edit_size(i32::from(p.md_edit_size) - 12);
+    ui.set_settings_md_color(i32::from(p.md_text_color));
+    ui.set_settings_md_recover_drafts(p.md_recover_drafts);
     ui.set_settings_dark(p.dark);
     ui.set_settings_tab_size(i32::from(p.tab_size));
     ui.set_settings_accent(i32::from(p.accent));
@@ -68,6 +70,8 @@ pub fn read(ui: &AppWindow, p: &Preferences) -> Option<Preferences> {
     }
     p.md_read_size = u8::try_from(ui.get_settings_read_size() + 12).ok()?;
     p.md_edit_size = u8::try_from(ui.get_settings_edit_size() + 12).ok()?;
+    p.md_text_color = u8::try_from(ui.get_settings_md_color()).ok()?;
+    p.md_recover_drafts = ui.get_settings_md_recover_drafts();
     p.dark = ui.get_settings_dark();
     p.tab_size = u8::try_from(ui.get_settings_tab_size()).ok()?;
     p.accent = u8::try_from(ui.get_settings_accent()).ok()?;
@@ -191,6 +195,7 @@ pub fn restore_window(ui: &AppWindow, p: &Preferences) -> bool {
 }
 
 pub fn apply_fonts(ui: &AppWindow, p: &Preferences) {
+    ui.set_saved_md_color(i32::from(p.md_text_color));
     ui.set_md_read_size(i32::from(p.md_read_size));
     ui.set_md_edit_size(i32::from(p.md_edit_size));
     ui.set_md_read_font(p.md_read_font.as_str().into());

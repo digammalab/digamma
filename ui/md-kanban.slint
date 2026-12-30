@@ -1,0 +1,373 @@
+import { ScrollView, ListView } from "std-widgets.slint";
+import { PlanLane, PlanCard } from "md-planner-model.slint";
+import { Button, Tool } from "controls.slint";
+import { Theme } from "theme.slint";
+
+component TaskTile inherits Rectangle {
+    in property <PlanCard> card;
+    in property <int> hot;
+    in property <length> jump-width;
+    in property <length> link-width;
+    callback choose(int);
+    accessible-role: button;
+    accessible-label: card.title + (card.done ? " · Выполнено" : "") + (card.overdue ? " · Просрочено" : "")
+        + (card.dated ? " · " + card.time-label : "") + (card.movable ? "" : " · Перенос недоступен");
+    accessible-action-default => { root.choose(0); }
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(ev) => {
+            if ev.text == Key.Return { root.choose(0); return accept; }
+            if ev.text == Key.Space { root.choose(1); return accept; }
+            return reject;
+        }
+    }
+    background: Theme.paper;
+    border-radius: Theme.radius-control;
+    border-width: keys.has-focus ? 2px : root.hot >= 0 ? 1px : 0px;
+    border-color: keys.has-focus ? Theme.accent : root.hot >= 0 ? Theme.accent : Theme.line;
+    drop-shadow-color: root.hot >= 0 ? Theme.shade : transparent;
+    drop-shadow-blur: root.hot >= 0 ? 8px : 3px;
+    drop-shadow-offset-y: 2px;
+    Rectangle {
+        x: 12px; y: 13px; width: 18px; height: 18px; border-radius: 6px;
+        border-width: 1.5px;
+        border-color: root.card.done || root.hot == 1 ? Theme.accent : Theme.muted;
+        background: root.card.done ? Theme.accent : root.hot == 1 ? Theme.selected : transparent;
+        accessible-role: button;
+        accessible-label: root.card.done ? "Возобновить задачу" : "Завершить задачу";
+        accessible-action-default => { root.choose(1); }
+        if root.card.done || root.hot == 1 : Image {
+            width: 16px; height: 16px; source: @image-url("icons/md-board-check.svg");
+            colorize: root.card.done ? Theme.on-accent : Theme.accent;
+        }
+    }
+    Text {
+        x: 39px; y: 11px; height: 54px; width: max(0px, parent.width - 71px);
+        text: root.card.title == "" ? "Без названия" : root.card.title;
+        wrap: word-wrap; overflow: elide; vertical-alignment: top;
+        color: root.card.done ? Theme.muted : Theme.title;
+        font-size: 14px; font-weight: root.card.done ? 400 : 600;
+    }
+    Rectangle {
+        x: parent.width - 32px; y: 8px; width: 26px; height: 26px;
+        border-radius: 12px; background: root.hot == 4 ? Theme.selected : transparent;
+        accessible-role: button; accessible-label: "Изменить карточку";
+        accessible-action-default => { root.choose(4); }
+        Image {
+            width: 17px; height: 17px;
+            source: root.hot >= 0 ? @image-url("icons/pen.svg")
+                : root.card.movable ? @image-url("icons/md-board-grip.svg") : @image-url("icons/lock.svg");
+            colorize: root.hot >= 0 ? Theme.accent : Theme.muted;
+        }
+    }
+    if root.link-width > 0px : Rectangle {
+        x: 11px; y: 69px; width: root.link-width; height: 24px; border-radius: 12px;
+        background: root.hot == 2 ? Theme.accent : Theme.selected;
+        accessible-role: button; accessible-label: "Открыть ссылку " + root.card.link;
+        accessible-action-default => { root.choose(2); }
+        Image {
+            x: 6px; width: 16px; height: 16px; source: @image-url("icons/md-board-link.svg");
+            colorize: root.hot == 2 ? Theme.on-accent : Theme.accent;
+        }
+        if root.link-width > 32px : Text {
+            x: 25px; width: parent.width - 30px; text: "Открыть"; font-weight: 600; font-size: 12px;
+            vertical-alignment: center; color: root.hot == 2 ? Theme.on-accent : Theme.accent;
+        }
+    }
+    if root.card.dated : Rectangle {
+        x: 11px + (root.link-width > 0px ? root.link-width + 5px : 0px); y: 69px;
+        width: min(max(0px, jump.x - self.x - 3px), label.preferred-width + 34px);
+        height: 24px; border-radius: 12px;
+        private property <color> ink: root.card.overdue && !root.card.done ? Theme.error : Theme.secondary;
+        background: root.card.overdue && !root.card.done ? Theme.error.mix(Theme.paper, 11%) : Theme.row;
+        Image { x: 6px; width: 15px; height: 15px; source: @image-url("icons/md-board-calendar.svg"); colorize: parent.ink; }
+        label := Text {
+            x: 25px; width: max(0px, parent.width - 30px); color: parent.ink;
+            text: root.card.time-label; font-weight: 500; font-size: 12px;
+            vertical-alignment: center; overflow: elide;
+        }
+    }
+    jump := Rectangle {
+        x: parent.width - self.width - 7px; y: 67px; width: root.jump-width; height: 28px;
+        border-radius: 12px; background: root.hot == 3 ? Theme.selected : transparent;
+        accessible-role: button; accessible-label: "К строке " + (root.card.row + 1);
+        accessible-action-default => { root.choose(3); }
+        Image {
+            x: 6px; width: 16px; height: 16px; source: @image-url("icons/menu-source.svg");
+            colorize: root.hot == 3 ? Theme.accent : Theme.muted;
+        }
+        if root.jump-width > 32px : Text {
+            x: 26px; width: parent.width - 28px; text: "" + (root.card.row + 1);
+            color: root.hot == 3 ? Theme.accent : Theme.muted;
+            font-size: 12px; overflow: elide; vertical-alignment: center;
+        }
+    }
+}
+
+export component Kanban inherits Rectangle {
+    in property <[PlanLane]> lanes;
+    callback action(string, int, int, int);
+    callback link(string);
+    background: Theme.canvas;
+    clip: true;
+    private property <length> step: 114px;
+    private property <int> across: max(1, min(root.lanes.length, floor((root.width - 12px) / 240px)));
+    private property <length> lane-width: clamp((root.width - 12px) / root.across - 12px, 212px, 420px);
+    private property <length> pitch: root.lane-width + 12px;
+    private property <bool> overflow-x: board.content-width > board.visible-width;
+    private property <int> source-lane: -1;
+    private property <int> source-slot;
+    private property <PlanCard> source-card;
+    private property <int> part;
+    private property <bool> dragging;
+    private property <bool> released;
+    private property <length> start-x;
+    private property <length> start-y;
+    private property <length> px;
+    private property <length> py;
+    private property <bool> inside: root.px >= 0px && root.px < board.visible-width
+        && root.py >= 0px && root.py < board.visible-height;
+    private property <int> target: root.dragging && root.inside ? floor((root.px - board.content-x - 6px) / root.pitch) : -1;
+    private property <bool> valid: root.target >= 0 && root.target < root.lanes.length;
+    function choose(card: PlanCard, part: int) {
+        if part == 1 { root.action("toggle", card.row, 0, 0); }
+        else if part == 2 && card.link != "" { root.link(card.link); }
+        else if part == 3 { root.action("jump", card.row, 0, 0); }
+        else { root.action("edit", card.row, card.column, 0); }
+    }
+    public function cancel-drag() {
+        root.source-lane = -1;
+        root.dragging = false;
+        root.released = false;
+    }
+    changed lanes => { root.cancel-drag(); }
+    changed visible => { if !root.visible { root.cancel-drag(); } }
+    function track(x: length, y: length) {
+        root.px = x;
+        root.py = y;
+        if root.part == 0 && root.source-card.movable && (abs(x - root.start-x) > 5px || abs(y - root.start-y) > 5px) {
+            root.dragging = true;
+        }
+    }
+    function pan(distance: length) {
+        board.content-x = clamp(board.content-x + distance, min(0px, board.visible-width - board.content-width), 0px);
+    }
+    Timer {
+        interval: 24ms;
+        running: root.dragging && !root.released && root.inside && root.overflow-x;
+        triggered => {
+            if root.px < 38px { root.pan(16px); }
+            else if root.px > board.visible-width - 38px { root.pan(-16px); }
+        }
+    }
+    keys := FocusScope {
+        width: 0px; height: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Escape && root.source-lane >= 0 { root.cancel-drag(); return accept; }
+            if ev.text == Key.LeftArrow { root.pan(root.pitch); return accept; }
+            if ev.text == Key.RightArrow { root.pan(-root.pitch); return accept; }
+            return reject;
+        }
+    }
+    board := ScrollView {
+        x: 0px; y: 0px; width: root.width; height: max(0px, root.height - 46px);
+        horizontal-scrollbar-policy: as-needed; vertical-scrollbar-policy: always-off;
+        content-width: max(self.visible-width, root.lanes.length * root.pitch + 12px);
+        content-height: self.visible-height;
+        for lane[i] in root.lanes : panel := Rectangle {
+            x: 12px + i * root.pitch; y: 12px;
+            width: root.lane-width; height: max(0px, board.visible-height - 18px);
+            border-radius: Theme.radius-panel;
+            background: self.aimed ? Theme.selected : (Theme.dark ? [#34313e,#3e372a,#2e4138][mod(i,3)] : [#e9e6f1,#f5edda,#dcece2][mod(i,3)]);
+            border-width: 1px; border-color: self.aimed ? Theme.accent : transparent;
+            private property <bool> aimed: root.target == i;
+            private property <int> gap: clamp(round((root.py - self.y - list.y - list.content-y) / root.step), 0, lane.cards.length);
+            private property <bool> allowed: self.aimed && (root.source-lane != i || (self.gap != root.source-slot && self.gap != root.source-slot + 1));
+            private property <bool> complete: self.aimed && root.released;
+            private property <length> tile-area: list.visible-width - (lane.cards.length * root.step > list.visible-height ? 8px : 0px);
+            private property <length> jump-size: self.tile-area < 283px ? 28px : 61px;
+            // Only the destination knows its own vertical offset. Resolve the
+            // insertion point here, including when a fast drop skips a frame.
+            changed complete => {
+                if self.complete {
+                    let move-it = self.allowed;
+                    let before = self.gap < lane.cards.length ? lane.cards[self.gap].row : -1;
+                    let row = root.source-card.row;
+                    root.cancel-drag();
+                    if move-it { root.action("move", row, lane.id, before); }
+                }
+            }
+            pure function link-size(card: PlanCard) -> length {
+                return card.link == "" ? 0px : card.dated ? 28px : 87px;
+            }
+            function scroll(distance: length) {
+                list.content-y = clamp(list.content-y + distance, min(0px, list.visible-height - lane.cards.length * root.step), 0px);
+            }
+            Timer {
+                interval: 24ms;
+                running: panel.aimed && !root.released && list.visible-height < lane.cards.length * root.step;
+                triggered => {
+                    if root.py < panel.y + list.y + 24px { panel.scroll(13px); }
+                    else if root.py > panel.y + list.y + list.visible-height - 24px { panel.scroll(-13px); }
+                }
+            }
+            Rectangle {
+                x: 14px; y: 17px; width: 7px; height: 12px; border-radius: 3px;
+                background: lane.cards.length > 0 && lane.done == lane.cards.length ? Theme.accent
+                    : [Theme.accent, Theme.syntax-ink(3), Theme.syntax-ink(1), Theme.syntax-ink(5)][mod(i, 4)];
+            }
+            Text {
+                x: 29px; y: 8px; height: 30px; width: max(0px, progress.x - self.x - 6px);
+                text: lane.title; font-size: 15px; font-weight: 700;
+                color: Theme.title; overflow: elide; vertical-alignment: center;
+            }
+            progress := Rectangle {
+                x: parent.width - self.width - (lane.row >= 0 ? 42px : 14px); y: 12px;
+                width: total.preferred-width + 16px; height: 22px;
+                border-radius: 8px; background: Theme.row;
+                total := Text {
+                    text: lane.done + " / " + lane.cards.length; color: Theme.secondary;
+                    font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+            if lane.row >= 0 : Tool {
+                x: parent.width - 37px; y: 8px; width: 30px; height: 30px;
+                icon: @image-url("icons/pen.svg"); icon-size: 15px;
+                accessible-label: "Переименовать колонку " + lane.title;
+                clicked => { root.action("rename", lane.row, lane.id, 0); }
+            }
+            Rectangle {
+                x: 14px; y: 45px; width: parent.width - 28px; height: 4px; border-radius: 2px;
+                background: Theme.line;
+                Rectangle {
+                    x: 0px; width: parent.width * lane.done / max(1, lane.cards.length);
+                    height: 4px; border-radius: 2px; background: Theme.accent;
+                }
+            }
+            list := ListView {
+                x: 9px; y: 64px; width: parent.width - 18px; height: max(0px, add.y - self.y - 2px);
+                horizontal-scrollbar-policy: always-off;
+                for item[j] in lane.cards : Rectangle {
+                    width: list.visible-width; height: root.step;
+                    TaskTile {
+                        x: 1px; y: 4px; width: panel.tile-area - 2px; height: 104px;
+                        card: item; link-width: panel.link-size(item); jump-width: panel.jump-size;
+                        opacity: root.dragging && root.source-card.row == item.row ? 0.35 : 1;
+                        hot: !root.dragging && capture.has-hover && capture.slot == j ? capture.over : -1;
+                        choose(part) => { root.choose(item, part); }
+                    }
+                }
+            }
+            if lane.cards.length == 0 && list.height >= 48px : Text {
+                x: 12px; y: list.y + 4px; width: parent.width - 24px; height: 40px;
+                text: panel.aimed ? "Отпустите карточку" : "Перетащите карточку сюда";
+                color: panel.aimed ? Theme.accent : Theme.muted;
+                horizontal-alignment: center; vertical-alignment: center; font-size: 13px; wrap: word-wrap;
+            }
+            // Capture on the viewport, never a recycled ListView delegate.
+            // The same element retains the pointer as either axis scrolls.
+            capture := TouchArea {
+                x: list.x; y: list.y; width: panel.tile-area; height: list.visible-height;
+                private property <int> slot: floor((self.mouse-y - list.content-y) / root.step);
+                private property <length> local-y: self.mouse-y - list.content-y - self.slot * root.step - 4px;
+                private property <length> board-x: self.mouse-x + self.absolute-position.x - root.absolute-position.x;
+                private property <length> board-y: self.mouse-y + self.absolute-position.y - root.absolute-position.y;
+                private property <bool> on-card: self.slot >= 0 && self.slot < lane.cards.length
+                    && self.local-y >= 0px && self.local-y < 104px && self.mouse-x >= 0px && self.mouse-x < self.width;
+                private property <int> over: !self.on-card ? -1
+                    : self.mouse-x < 37px && self.local-y < 40px ? 1
+                    : self.mouse-x >= self.width - 36px && self.local-y < 40px ? 4
+                    : self.local-y >= 65px && self.mouse-x >= self.width - panel.jump-size - 10px ? 3
+                    : self.local-y >= 65px && lane.cards[self.slot].link != "" && self.mouse-x < panel.link-size(lane.cards[self.slot]) + 15px ? 2
+                    : 0;
+                mouse-cursor: root.dragging ? grabbing : self.over < 0 ? default : self.over == 0 && lane.cards[self.slot].movable ? grab : pointer;
+                scroll-event(ev) => {
+                    if ev.modifiers.shift { root.pan(ev.delta-y); }
+                    else {
+                        if ev.delta-x != 0px { root.pan(ev.delta-x); }
+                        if ev.delta-y != 0px { panel.scroll(ev.delta-y); }
+                    }
+                    return accept;
+                }
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.cancel { root.cancel-drag(); }
+                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.left && self.on-card {
+                        keys.focus();
+                        root.source-lane = i;
+                        root.source-slot = self.slot;
+                        root.source-card = lane.cards[self.slot];
+                        root.part = self.over;
+                        root.start-x = self.board-x;
+                        root.start-y = self.board-y;
+                    }
+                    if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.source-lane == i {
+                        root.track(self.board-x, self.board-y);
+                        if root.dragging && root.valid {
+                            root.released = true;
+                        } else {
+                            let click = !root.dragging && self.slot == root.source-slot && self.over == root.part
+                                && abs(root.px - root.start-x) <= 5px && abs(root.py - root.start-y) <= 5px;
+                            root.cancel-drag();
+                            if click { root.choose(root.source-card, root.part); }
+                        }
+                    }
+                }
+                moved => {
+                    if root.source-lane == i && !root.released { root.track(self.board-x, self.board-y); }
+                }
+            }
+            if panel.allowed : Rectangle {
+                x: list.x; width: panel.tile-area;
+                y: clamp(list.y + list.content-y + panel.gap * root.step - 2px, list.y - 2px, list.y + list.visible-height - 2px);
+                height: 4px; border-radius: 2px; background: Theme.accent;
+            }
+            add := Button {
+                x: 10px; y: parent.height - 40px; width: parent.width - 20px; height: 34px;
+                icon: @image-url("icons/plus.svg"); text: "Добавить карточку";
+                accessible-label: "Добавить карточку в " + lane.title;
+                clicked => { root.action("add", -1, lane.id, 0); }
+            }
+        }
+    }
+    Button {
+        x: 12px; y: parent.height - 40px; width: parent.width >= 278px ? 166px : parent.width >= 215px ? 108px : 34px; height: 32px;
+        icon: @image-url("icons/plus.svg");
+        text: parent.width >= 278px ? "Добавить колонку" : parent.width >= 215px ? "Колонка" : "";
+        accessible-label: "Добавить колонку";
+        clicked => { root.action("lane", -1, 0, 0); }
+    }
+    if root.dragging && root.width > (root.overflow-x ? 618px : 532px) : Text {
+        x: 194px; y: parent.height - 40px; height: 32px;
+        width: parent.width - self.x - (root.overflow-x ? 98px : 12px);
+        color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide;
+        text: "Подведите к краю для прокрутки";
+    }
+    if root.overflow-x : HorizontalLayout {
+        x: parent.width - 84px; y: parent.height - 40px; height: 32px; width: 72px; spacing: 6px;
+        Button {
+            icon: @image-url("icons/left.svg"); enabled: board.content-x < 0px;
+            accessible-label: "Предыдущая колонка"; clicked => { root.pan(root.pitch); }
+        }
+        Button {
+            icon: @image-url("icons/right.svg"); enabled: board.content-x + board.content-width > board.visible-width;
+            accessible-label: "Следующая колонка"; clicked => { root.pan(-root.pitch); }
+        }
+    }
+    if root.dragging : Rectangle {
+        width: min(230px, root.width - 12px); height: 59px;
+        x: clamp(root.px + 14px, 4px, parent.width - self.width - 4px);
+        y: root.py + self.height + 16px > parent.height ? root.py - self.height - 14px : root.py + 14px;
+        background: Theme.popup; border-width: 1px; border-color: root.valid ? Theme.accent : Theme.line;
+        border-radius: Theme.radius-control;
+        drop-shadow-color: Theme.shade; drop-shadow-blur: 16px; drop-shadow-offset-y: 5px;
+        Text {
+            x: 12px; y: 7px; height: 22px; width: parent.width - 24px;
+            text: root.source-card.title; color: Theme.title; font-size: 14px; font-weight: 600; overflow: elide;
+        }
+        Text {
+            x: 12px; y: 31px; height: 20px; width: parent.width - 24px;
+            text: root.valid ? "→  " + root.lanes[root.target].title : "За пределами колонки";
+            color: root.valid ? Theme.accent : Theme.muted; font-size: 12px; overflow: elide;
+        }
+    }
+}

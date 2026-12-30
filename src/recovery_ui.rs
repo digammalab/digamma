@@ -77,7 +77,7 @@ impl State {
         ui.set_recovery_available(entry.is_some());
         ui.set_recovery_details(entry.map(|i|format!("Источник: {}\n\nСеанс: {}\nПодтверждённая PDF-версия: {} КиБ\n\nДаже если исходник изменён или пропал, можно сохранить проверенную копию под новым именем.",display_path(&i.source),session_time(&i.token.id),i.bytes.div_ceil(1024))).unwrap_or_default().into());
     }
-    pub fn poll(&mut self, ui: &AppWindow) -> Option<PathBuf> {
+    fn poll_restore(&mut self) -> Option<PathBuf> {
         let mut opened = None;
         let response = self
             .pending
@@ -111,7 +111,6 @@ impl State {
                         false,
                     ));
                     opened = Some(receipt.output);
-                    ui.set_recovery_open(false);
                 }
                 Err(e) => {
                     self.message = Some((
@@ -126,6 +125,10 @@ impl State {
                                 "Снимок изменён, повреждён или недоступен. Откройте список заново."
                                     .into()
                             }
+                            "recovery_check_output" => {
+                                "Сбой при восстановлении. Проверьте выбранный файл. Повторная запись не выполнялась."
+                                    .into()
+                            }
                             _ => format!(
                                 "Копия не создана: {}. Снимок сохранён; можно повторить попытку.",
                                 e.code
@@ -135,6 +138,14 @@ impl State {
                     ))
                 }
             }
+        }
+        opened
+    }
+
+    pub fn poll(&mut self, ui: &AppWindow) -> Option<PathBuf> {
+        let opened = self.poll_restore();
+        if opened.is_some() {
+            ui.set_recovery_open(false);
         }
         let status = self.sink.status();
         if status.entries != self.entries && self.pending.is_none() {
@@ -201,15 +212,72 @@ impl State {
         opened
     }
 }
+fn request_restore(
+    state: &RefCell<State>,
+    tx: &mpsc::Sender<WorkerRequest>,
+    selected: impl Fn() -> Option<usize>,
+    dialog: impl FnOnce(&Info) -> Option<PathBuf>,
+) -> bool {
+    let Some(index) = selected() else {
+        return false;
+    };
+    let (directory, entry) = {
+        let s = state.borrow();
+        let (Some(directory), Some(entry)) = (&s.directory, s.entries.get(index)) else {
+            return false;
+        };
+        if s.pending.is_some() {
+            return false;
+        }
+        (directory.clone(), entry.clone())
+    };
+
+    // The native dialog may pump events, including poll and selection changes.
+    let Some(output) = dialog(&entry) else {
+        return false;
+    };
+    let Some(index) = selected() else {
+        return false;
+    };
+    let mut s = state.borrow_mut();
+    if s.pending.is_some()
+        || s.directory.as_ref() != Some(&directory)
+        || s.entries.get(index) != Some(&entry)
+    {
+        return false;
+    }
+    let (reply, rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    if tx
+        .send(WorkerRequest::RecoverCopy {
+            directory,
+            token: entry.token,
+            output,
+            cancel: Arc::clone(&cancel),
+            reply,
+        })
+        .is_ok()
+    {
+        s.pending = Some(Pending { reply: rx, cancel });
+        s.message = None;
+        true
+    } else {
+        s.message = Some(("Поток PDF недоступен; снимок сохранён.".into(), true));
+        false
+    }
+}
+
 pub fn install(window: &AppWindow, state: &Rc<RefCell<State>>, tx: &mpsc::Sender<WorkerRequest>) {
     {
         let weak = window.as_weak();
         let state = Rc::clone(state);
         window.on_open_recovery(move || {
             if let Some(ui) = weak.upgrade() {
-                let mut state = state.borrow_mut();
-                state.message = None;
-                state.poll(&ui);
+                {
+                    let mut state = state.borrow_mut();
+                    state.message = None;
+                    state.poll(&ui);
+                }
                 ui.set_recovery_delete_confirm(false);
                 ui.set_recovery_open(true);
                 ui.invoke_focus_recovery_cancel();
@@ -261,6 +329,7 @@ pub fn install(window: &AppWindow, state: &Rc<RefCell<State>>, tx: &mpsc::Sender
                     s.sink.clear(entry.token.clone());
                     s.message = None;
                 }
+                drop(s);
                 ui.set_recovery_delete_confirm(false);
             }
         });
@@ -279,53 +348,34 @@ pub fn install(window: &AppWindow, state: &Rc<RefCell<State>>, tx: &mpsc::Sender
         let tx = tx.clone();
         window.on_recovery_restore(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let mut s = state.borrow_mut();
-            if s.pending.is_some() {
-                return;
-            }
-            let Some(entry) = usize::try_from(ui.get_recovery_index())
-                .ok()
-                .and_then(|i| s.entries.get(i))
-                .cloned()
-            else {
-                return;
+            let selected = || {
+                if ui.window().is_visible()
+                    && ui.get_recovery_open()
+                    && ui.get_recovery_available()
+                    && !ui.get_recovery_busy()
+                    && !ui.get_recovery_delete_confirm()
+                {
+                    usize::try_from(ui.get_recovery_index()).ok()
+                } else {
+                    None
+                }
             };
-            let Some(directory) = s.directory.clone() else {
-                return;
-            };
-            let name = format!(
-                "{}-восстановлено.pdf",
-                entry
-                    .source
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            );
-            let Some(output) = rfd::FileDialog::new()
-                .set_title("Восстановить PDF в новую копию — Digamma")
-                .add_filter("PDF", &["pdf"])
-                .set_file_name(name)
-                .save_file()
-            else {
-                return;
-            };
-            let (reply, rx) = mpsc::channel();
-            let cancel = Arc::new(AtomicBool::new(false));
-            if tx
-                .send(WorkerRequest::RecoverCopy {
-                    directory,
-                    token: entry.token,
-                    output,
-                    cancel: Arc::clone(&cancel),
-                    reply,
-                })
-                .is_ok()
-            {
-                s.pending = Some(Pending { reply: rx, cancel });
-                s.message = None;
+            if request_restore(&state, &tx, selected, |entry| {
+                let name = format!(
+                    "{}-восстановлено.pdf",
+                    entry
+                        .source
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                );
+                rfd::FileDialog::new()
+                    .set_title("Восстановить PDF в новую копию — Digamma")
+                    .add_filter("PDF", &["pdf"])
+                    .set_file_name(name)
+                    .save_file()
+            }) {
                 ui.set_recovery_busy(true);
-            } else {
-                s.message = Some(("Поток PDF недоступен; снимок сохранён.".into(), true));
             }
         });
     }

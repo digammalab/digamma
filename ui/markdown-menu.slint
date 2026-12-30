@@ -17,7 +17,7 @@ component Segment inherits Rectangle {
     callback back();
     horizontal-stretch: 1;
     min-width: 0px;
-    border-radius: 6px;
+    border-radius: 14px;
     background: !root.enabled ? transparent : hit.pressed ? Theme.pressed : hit.has-hover || keys.has-focus ? Theme.paper : transparent;
     border-width: keys.has-focus ? 1px : 0px;
     border-color: Theme.accent;
@@ -63,7 +63,7 @@ component Strip inherits Rectangle {
     height: 40px;
     Rectangle {
         x: 4px; y: 4px; width: parent.width - 8px; height: 32px;
-        border-radius: 8px; background: Theme.row;
+        border-radius: 16px; background: Theme.row;
         HorizontalLayout {
             padding: 3px; spacing: 3px;
             @children
@@ -130,8 +130,8 @@ export component MarkdownMenu inherits Rectangle {
 
     if root.open : Rectangle {
         card := MenuSurface {
-            width: min(268px, parent.width - 8px);
-            full-height: root.mode == 0 ? 282px : root.mode == 1 ? 394px : 273px;
+            width: min(282px, parent.width - 8px);
+            full-height: root.mode == 0 ? 282px : root.mode == 1 ? 430px : 309px;
             room: parent.height - 8px;
             x: max(4px, min(root.at-x, parent.width - self.width - 4px));
             y: max(4px, min(root.at-y, parent.height - self.height - 4px));
@@ -207,6 +207,10 @@ export component MarkdownMenu inherits Rectangle {
                 entered => { root.want(0); } clicked => { root.run("toggle"); }
             }
 
+            if root.mode != 0 : MenuRow {
+                text: "Найти и заменить…"; shortcut: "Ctrl+H"; icon: @image-url("icons/search.svg");
+                entered => { root.want(0); } clicked => { root.run("find-replace"); }
+            }
             if root.mode == 0 : MenuSeparator { }
             MenuRow {
                 text: "Файл"; icon: @image-url("icons/file.svg");
@@ -221,7 +225,7 @@ export component MarkdownMenu inherits Rectangle {
             property <bool> fits-left: card.x >= self.width + 4px;
             // Top of the parent row inside the main menu.
             property <length> anchor: root.sub == 1 ? 199px : root.sub == 2 ? 235px
-                : root.mode == 0 ? 240px : root.mode == 1 ? 352px : 231px;
+                : root.mode == 0 ? 240px : root.mode == 1 ? 388px : 267px;
             width: min(256px, parent.width - 8px);
             full-height: root.sub == 1 ? 203px : root.sub == 2 ? 146px : root.mode == 0 ? 110px : 191px;
             room: parent.height - 8px;

@@ -4,6 +4,7 @@ use std::sync::mpsc::{self, Receiver};
 
 #[derive(Default)]
 pub(super) struct Completion {
+    language: Option<std::ops::Range<usize>>,
     job: Option<Receiver<Vec<Candidate>>>,
     names: Vec<Candidate>,
     expires: Option<Instant>,
@@ -94,14 +95,52 @@ fn scan(base: &Path, root: &Path) -> Vec<Candidate> {
 
 impl State {
     pub(super) fn dismiss(&mut self) {
+        self.completion.language = None;
         if self.completion.request.take().is_some() || !self.view.hint.is_empty() {
             self.view.choices = Default::default();
             self.view.hint = Default::default();
             self.view.choice = 0;
         }
     }
+    pub(super) fn suggest_language(&mut self, show_all: bool) -> bool {
+        let Some(block) = self.view.blocks.row_data(self.view.row as usize) else {
+            return false;
+        };
+        if self.view.marked
+            || block.table
+            || (block.code && !block.code_head)
+            || (!block.code
+                && !block.raw.trim_start().starts_with("```")
+                && !block.raw.trim_start().starts_with("~~~"))
+        {
+            return false;
+        }
+        let Some(range) = code::fence_label(&block.raw) else {
+            return false;
+        };
+        if range.end != self.view.caret as usize || (!show_all && range.is_empty()) {
+            return false;
+        }
+        let prefix = if show_all {
+            ""
+        } else {
+            &block.raw[range.clone()]
+        };
+        let items = syntax::suggestions(prefix);
+        if items.is_empty() {
+            return false;
+        }
+        self.completion.language = Some(range);
+        self.view.hint = "Язык кода   ·   ↑ ↓   Tab   Esc".into();
+        self.view.choices = ModelRc::new(VecModel::from(items));
+        self.view.choice = if show_all { -1 } else { 0 };
+        true
+    }
     pub(super) fn suggest(&mut self, selected: bool) {
         self.dismiss();
+        if !selected && self.suggest_language(false) {
+            return;
+        }
         let Some(block) = self.view.blocks.row_data(self.view.row as usize) else {
             return;
         };
@@ -121,7 +160,7 @@ impl State {
         let state = &mut self.completion;
         state.request = Some(req);
         if state.job.is_none() && state.expires.is_none_or(|t| t <= Instant::now()) {
-            let root = folder::scope(&base, crate::library::notes_root().as_deref());
+            let root = folder::note_root(&base);
             let (tx, rx) = mpsc::channel();
             if std::thread::Builder::new()
                 .name("md-names".into())
@@ -193,18 +232,34 @@ impl State {
             return;
         }
         if cmd == "hint-up" || cmd == "hint-down" {
-            self.view.choice =
-                (self.view.choice + if cmd == "hint-up" { -1 } else { 1 }).rem_euclid(count);
+            self.view.choice = if self.view.choice < 0 && cmd == "hint-up" {
+                count - 1
+            } else {
+                (self.view.choice + if cmd == "hint-up" { -1 } else { 1 }).rem_euclid(count)
+            };
             return;
         }
         let selected = if cmd == "pick" {
             index
         } else {
-            self.view.choice
+            self.view.choice.max(0)
         };
         let Some(name) = self.view.choices.row_data(selected as usize) else {
             return;
         };
+        if let Some(range) = self.completion.language.take() {
+            let row = self.view.row;
+            self.dismiss();
+            if let Some(b) = self.view.blocks.row_data(row as usize)
+                && code::fence_label(&b.raw).as_ref() == Some(&range)
+                && range.end == self.view.caret as usize
+            {
+                let offset = self.starts[row as usize];
+                self.splice(offset + range.start..offset + range.end, &name);
+                self.focus(row, 0, (range.start + name.len()) as i32);
+            }
+            return;
+        }
         let Some(req) = self.completion.request.as_ref() else {
             return;
         };

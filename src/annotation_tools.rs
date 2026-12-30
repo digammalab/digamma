@@ -208,20 +208,15 @@ fn compose(
     s.context.problem.clear();
     s.context.keep_color = false;
     s.context.editing = None;
-    s.editor.cancel(false, &mut s.version.guard, tx);
-    s.editor.enable(at.key, tx);
     if mark.style.kind.drawing() || !mark.rects.is_empty() {
-        s.context.quick = Some((at.key, mark, at.size));
-        s.selection.clear();
-        crate::paint_selection(ui, s);
+        queue_mark(s, ui, at, mark, tx);
         if ui.get_active_tool() < 5 {
             ui.set_active_tool(0);
         }
-        show(ui, s);
-        crate::edit_ui::show(ui, s);
         ui.invoke_focus_document();
         return;
     }
+    s.editor.begin_annotation(at.key, &mut s.version.guard, tx);
     s.context.compose = Some((at.key, mark, at.size));
     ui.set_active_tool(0);
     show(ui, s);
@@ -229,28 +224,84 @@ fn compose(
     ui.invoke_focus_note();
 }
 
-pub(crate) fn selected(s: &mut DocumentSession, ui: &AppWindow, tx: &mpsc::Sender<WorkerRequest>) {
-    let tool = ui.get_active_tool();
-    if !(2..=4).contains(&tool) || !may_write(s) {
-        return;
-    }
-    let Some(span) = &s.selection.selected else {
-        return;
-    };
-    let page = span.start.page;
-    let Some(row) = s.pages.row_data(page) else {
-        return;
-    };
-    let Some(key) = s.key() else { return };
-    let at = Point {
-        key,
+fn queue_mark(
+    s: &mut DocumentSession,
+    ui: &AppWindow,
+    at: Point,
+    mark: Mark,
+    tx: &mpsc::Sender<WorkerRequest>,
+) {
+    s.editor.begin_annotation(at.key, &mut s.version.guard, tx);
+    s.context.quick = Some((at.key, mark, at.size));
+    s.selection.clear();
+    crate::paint_selection(ui, s);
+    show(ui, s);
+    crate::edit_ui::show(ui, s);
+}
+
+fn selection_point(s: &DocumentSession) -> Option<Point> {
+    let page = s.selection.selected.as_ref()?.start.page;
+    let row = s.pages.row_data(page)?;
+    Some(Point {
+        key: s.key()?,
         page,
         xy: (0., 0.),
         size: PageSize {
             width: row.width_pt,
             height: row.height_pt,
         },
+    })
+}
+
+/// Keep DjVu marks in the local profile and PDF marks in the normal edit queue.
+/// Neither path changes the user's pen or author.
+pub(crate) fn highlight_quote(
+    s: &mut DocumentSession,
+    ui: &AppWindow,
+    author: String,
+    tx: &mpsc::Sender<WorkerRequest>,
+) -> Result<(), &'static str> {
+    let local = s.format == Some(DocumentFormat::Djvu);
+    if local {
+        if s.context.compose.is_some()
+            || s.context.local.edit.is_some()
+            || s.context.local.delete.is_some()
+        {
+            return Err("Завершите работу с текущей пометкой DjVu");
+        }
+        djvu_notes::poll(ui, s);
+    } else if !may_write(s) {
+        return Err("Сейчас нельзя добавить пометку в PDF");
+    }
+    let at = selection_point(s).ok_or("Страница книги недоступна")?;
+    let mark = Mark {
+        style: Default::default(),
+        reply_to: None,
+        page: (at.page + 1) as u32,
+        rects: markup(s, &at)?,
+        point: at.xy,
+        author,
+        contents: String::new(),
+        rgb: COLORS[2],
     };
+    if local {
+        s.context.local.save(&s.resolved_path, s.count, &mark)?;
+        s.context.local.show(ui);
+        s.selection.clear();
+        crate::paint_selection(ui, s);
+    } else {
+        ui.set_active_tool(0);
+        queue_mark(s, ui, at, mark, tx);
+    }
+    Ok(())
+}
+
+pub(crate) fn selected(s: &mut DocumentSession, ui: &AppWindow, tx: &mpsc::Sender<WorkerRequest>) {
+    let tool = ui.get_active_tool();
+    if !(2..=4).contains(&tool) || !may_write(s) {
+        return;
+    }
+    let Some(at) = selection_point(s) else { return };
     match markup(s, &at) {
         Ok(rects) if !rects.is_empty() => compose(
             s,
@@ -317,8 +368,7 @@ pub(crate) fn pointer(
         if tool == 1 {
             compose(s, ui, at, Style::default(), vec![], tx);
         } else if tool == 9 {
-            s.editor.cancel(false, &mut s.version.guard, tx);
-            s.editor.enable(key, tx);
+            s.editor.begin_annotation(key, &mut s.version.guard, tx);
             let (reply_tx, reply) = mpsc::channel();
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let command = EditCommand::AnnotationAt {

@@ -1,4 +1,6 @@
 //! Page operations run independently from the live reader and never update its revision.
+mod labels;
+
 use crate::{Error, Result, pdf, require, save};
 use lopdf::{Dictionary, Document, Object, ObjectId, dictionary};
 use std::{
@@ -442,6 +444,7 @@ pub fn reorder(path: &Path, order: &[usize], output: &Path) -> Result<Export> {
                 .eq(0..original.len()),
         "page_order",
     )?;
+    let original_labels = labels::reorder(&mut doc, order)?;
     let root = doc
         .catalog()
         .and_then(|cat| cat.get(b"Pages"))
@@ -516,7 +519,13 @@ pub fn reorder(path: &Path, order: &[usize], output: &Path) -> Result<Export> {
     tree.set("Count", order.len() as i64);
     let expected = order.iter().map(|&i| original[i]).collect::<Vec<_>>();
     require(signature(&doc)? == expected, "page_validation")?;
-    publish(doc, path, output, 0)
+    publish(
+        doc,
+        path,
+        output,
+        0,
+        original_labels.map(|labels| (labels, order)),
+    )
 }
 
 /// Build and re-read a separate PDF. The source handles stay locked through publication.
@@ -594,10 +603,16 @@ pub fn export(
         let root = result.add_object(dictionary! {"Type"=>"Catalog","Pages"=>parent});
         result.trailer.set("Root", root);
     }
-    publish(result, &parts[0].path, output, skipped)
+    publish(result, &parts[0].path, output, skipped, None)
 }
 
-fn publish(mut result: Document, path: &Path, output: &Path, skipped: usize) -> Result<Export> {
+fn publish(
+    mut result: Document,
+    path: &Path,
+    output: &Path,
+    skipped: usize,
+    labels: Option<(labels::Ranges, &[usize])>,
+) -> Result<Export> {
     let expected = signature(&result)?;
     let mut bytes = Vec::new();
     result
@@ -606,7 +621,11 @@ fn publish(mut result: Document, path: &Path, output: &Path, skipped: usize) -> 
     drop(result);
     let published = save::copy(path, output, &bytes, &AtomicBool::new(false), |written| {
         let doc = pdf::load(written)?;
-        require(signature(&doc)? == expected, "page_validation")
+        require(signature(&doc)? == expected, "page_validation")?;
+        if let Some((original, order)) = &labels {
+            labels::verify(&doc, original, order)?;
+        }
+        Ok(())
     })?;
     Ok(Export {
         output: published.output,

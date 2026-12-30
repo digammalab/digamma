@@ -1,16 +1,16 @@
 //! Inline math shares a line with Markdown spans. Cache the original spans and
 //! images independently of the viewport, then wrap without re-running TeX.
-use super::{SciencePart, SciencePreview, math};
+use super::{Part, Rendered, SciencePart, SciencePreview, math};
 use parley::{FontContext, FontStyle, FontWeight, Layout, LayoutContext, StyleProperty};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use slint::{Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use unicode_segmentation::UnicodeSegmentation;
 
-pub(super) fn spans(body: &str, resolution: f32, links: bool) -> Result<Vec<SciencePart>, String> {
+pub(super) fn spans(body: &str, resolution: f32, links: bool) -> Rendered {
     let mut icon = false;
     let mut parts = Vec::new();
-    let mut current = SciencePart::default();
+    let mut current = Part::default();
     let mut stack = Vec::new();
     let mut count = 0;
     let mut width = 0;
@@ -27,7 +27,7 @@ pub(super) fn spans(body: &str, resolution: f32, links: bool) -> Result<Vec<Scie
                         let prefix = body.trim_start();
                         if let Some(i) = prefix.find([' ', '\t']) {
                             let n = body.len() - prefix[i..].trim_start().len();
-                            parts.push(SciencePart {
+                            parts.push(Part {
                                 text: body[..n].into(),
                                 end: n as i32,
                                 ..Default::default()
@@ -55,7 +55,8 @@ pub(super) fn spans(body: &str, resolution: f32, links: bool) -> Result<Vec<Scie
                     return Err("Слишком много формул в строке".into());
                 }
                 let mut part = math(formula, matches!(event, Event::InlineMath(_)), resolution)?;
-                width += (part.picture.size().width as f32 / part.density).ceil() as u32;
+                let picture = part.picture.as_ref().ok_or("Нет изображения формулы")?;
+                width += (picture.width() as f32 / part.density).ceil() as u32;
                 if width > 1800 {
                     return Err("Разделите формулы на несколько строк".into());
                 }

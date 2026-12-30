@@ -11,8 +11,12 @@ use std::{collections::HashMap, ops::Range, path::PathBuf, time::Instant};
 pub(crate) struct DocumentSession {
     pub path: PathBuf,
     pub markdown: Option<crate::markdown::State>,
+    /// Generation of the Markdown tab displayed beside this book.
+    pub side_note: Option<u64>,
     pub restored_on_startup: bool,
     pub resolved_path: PathBuf,
+    /// Reserved while the worker verifies the imported PDF and edit baseline.
+    pub pending_library_copy: Option<PathBuf>,
     pub generation: u64,
     pub version: VersionState,
     pub format: Option<DocumentFormat>,
@@ -49,10 +53,12 @@ pub(crate) struct DocumentSession {
     pub djvu_revision: Option<crate::djvu_ocr::Revision>,
     pub djvu_export: Option<std::sync::mpsc::Receiver<String>>,
     pub ocr_task: Option<crate::ocr_ui::Task>,
+    pub ocr_restore_notice: std::cell::Cell<String>,
     pub selection: crate::text_selection::SelectionState,
     pub thumbnails: crate::thumbnails::State,
     pub outline: crate::outline_state::State,
     pub inspector: crate::inspector::State,
+    pub margins: crate::margins::State,
     pub editor: crate::edit_state::State,
     pub context: crate::context_menu::State,
     pub prefer_navigation: bool,
@@ -93,8 +99,8 @@ impl DocumentSession {
             .as_ref()
             .filter(|_| self.editor.candidate.is_some())
             .map(|(slot, _)| (self.editor.page.saturating_sub(1) as usize, *slot));
-        if self.editor.candidate.is_some() {
-            self.context.committed(event.before);
+        if self.editor.candidate.is_some() && self.context.committed(event.before) {
+            self.margins.enabled = true;
         }
         self.editor.advanced();
         // Cancel before dropping models; queued worker replies cannot repopulate
@@ -102,6 +108,7 @@ impl DocumentSession {
         let query = self.search.query.clone();
         self.search.edit(query, sizes.len());
         self.ocr_task = None;
+        self.ocr_restore_notice.take();
         self.selection.suspend();
         self.selection = Default::default();
         self.citation = None;
@@ -119,6 +126,7 @@ impl DocumentSession {
         let (inspector_open, comments) = (self.inspector.open, self.inspector.comments);
         self.inspector.suspend();
         self.inspector = Default::default();
+        self.margins.invalidate();
         self.inspector.open = inspector_open;
         self.inspector.comments = comments;
         if let Some((page, slot)) = added_reply {

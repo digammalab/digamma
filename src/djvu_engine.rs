@@ -12,6 +12,7 @@ use djvu_rs::{
     djvu_render::{RenderOptions, render_pixmap},
 };
 use std::{
+    io::{self, ErrorKind, Read},
     ops::Range,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
@@ -151,17 +152,76 @@ pub struct DjvuAdapter {
     document: Document,
 }
 
+// Reserve four shares for the live viewer, export input, mutable book and
+// output/verification. Legacy repairs reuse the owned input. The output is
+// dropped before reopening, so verification never needs a fifth file buffer.
+pub(crate) fn book_limit() -> usize {
+    paperflow_edit::snapshot_budget() / 4
+}
+
+pub(crate) const MEMORY: &str = "Недостаточно памяти для обработки DjVu.";
+
+fn read_limited(reader: impl Read, length: u64, limit: usize) -> io::Result<Vec<u8>> {
+    let length = usize::try_from(length).map_err(|_| ErrorKind::OutOfMemory)?;
+    if length > limit {
+        return Err(ErrorKind::OutOfMemory.into());
+    }
+    // Narrow the budget to the stat result. One probe byte detects a growing
+    // file without allowing read_to_end to double a full-size allocation.
+    let probe = length.checked_add(1).ok_or(ErrorKind::OutOfMemory)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(probe)
+        .map_err(|_| ErrorKind::OutOfMemory)?;
+    reader
+        .take(u64::try_from(probe).map_err(|_| ErrorKind::OutOfMemory)?)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(ErrorKind::OutOfMemory.into());
+    }
+    if bytes.len() != length {
+        return Err(io::Error::other("Файл изменился во время чтения."));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn read_book(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut bytes = read_limited(file, length, limit)?;
+    legacy::repair(&mut bytes, limit)?;
+    Ok(bytes)
+}
+
 impl DjvuAdapter {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let bytes = std::fs::read(path)
-            .map_err(|error| format!("Не удалось прочесть {}: {error}", path.display()))?;
+        Self::open_with_limit(path, book_limit())
+    }
+
+    fn open_with_limit(path: &Path, limit: usize) -> Result<Self, String> {
+        let bytes = read_book(path, limit).map_err(|error| match error.kind() {
+            ErrorKind::OutOfMemory => MEMORY.to_owned(),
+            _ => format!("Не удалось прочесть {}: {error}", path.display()),
+        })?;
         Self::from_bytes(bytes)
+    }
+
+    /// Display-oriented INFO pixels and DPI, before scaling to page points.
+    pub(crate) fn display_geometry(&self, index: usize) -> Option<(u16, u16, u16)> {
+        let page = self.document.inner().page(index).ok()?;
+        let (mut width, mut height) = (page.width(), page.height());
+        if width == 0 || height == 0 {
+            return None;
+        }
+        if matches!(page.rotation(), Rotation::Cw90 | Rotation::Ccw90) {
+            std::mem::swap(&mut width, &mut height);
+        }
+        Some((width, height, page.dpi()))
     }
 
     fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
         // Owned backing defers bundled pages' compressed chunk copies until
         // access. INFO metadata remains available without decoding images.
-        let bytes = legacy::repair(&bytes).unwrap_or(bytes);
         let document = Document::from_bytes(bytes).map_err(|error| match error {
             DjvuError::FormatError(message) if message == DocError::NoResolver.to_string() => {
                 "Многофайловые DjVu пока не поддерживаются. Откройте объединённый файл DjVu."
@@ -411,20 +471,9 @@ impl DocumentReader for DjvuAdapter {
     fn page_sizes(&self) -> Vec<Option<PageSize>> {
         (0..self.document.page_count())
             .map(|index| {
-                let page = self.document.inner().page(index).ok()?;
-                if page.width() == 0 || page.height() == 0 {
-                    return None;
-                }
-                // INFO can contain zero DPI. Use the format's usual 300 DPI fallback.
-                let dpi = if page.dpi() == 0 { 300 } else { page.dpi() };
-                let scale = 72.0 / f32::from(dpi);
-                let (mut width, mut height) = (
-                    f32::from(page.width()) * scale,
-                    f32::from(page.height()) * scale,
-                );
-                if matches!(page.rotation(), Rotation::Cw90 | Rotation::Ccw90) {
-                    std::mem::swap(&mut width, &mut height);
-                }
+                let (w, h, dpi) = self.display_geometry(index)?;
+                let scale = 72.0 / f32::from(if dpi == 0 { 300 } else { dpi });
+                let (width, height) = (f32::from(w) * scale, f32::from(h) * scale);
                 Some(PageSize { width, height })
             })
             .collect()

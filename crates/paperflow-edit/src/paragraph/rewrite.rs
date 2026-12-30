@@ -1,6 +1,12 @@
 use super::*;
+mod boxes;
 mod flow;
+mod legacy;
+mod links;
 mod original;
+mod placement;
+pub(super) use legacy::recover;
+mod source;
 use crate::{paint::Paint, position, system_fonts};
 use lopdf::{
     Document, Object as Value, ObjectId, Stream,
@@ -57,9 +63,12 @@ fn modify(
     patches: &Patches,
     motion: Option<[f32; 2]>,
     shifts: &std::collections::BTreeMap<usize, [f32; 2]>,
+    paths: &std::collections::BTreeMap<usize, [f32; 2]>,
     cancel: &AtomicBool,
 ) -> Result<()> {
     let mut native = objects.iter().filter(|o| o.kind == "Text");
+    let mut outlines = objects.iter().filter(|o| o.kind == "Path");
+    let mut moved = 0;
     let mut ctm = [1., 0., 0., 1., 0., 0.];
     let mut stack = vec![];
     let mut found = 0;
@@ -71,9 +80,11 @@ fn modify(
             .checked_sub(data.len())
             .ok_or_else(|| Error::new("decoded_stream_or_filter_limit"))?;
         let ops = pdf::operations(&data, cancel)?;
-        let mut out = Vec::new();
-        let mut changed = false;
-        for mut op in ops {
+        let mut changes = Vec::new();
+        let mut bytes = source::Spans::new(&data);
+        let mut path_start = None;
+        let mut straight = false;
+        for op in ops {
             match op.operator.as_str() {
                 "Tm" | "T*" | "Td" | "TD" | "BT" | "'" | "\"" => applied = [0.; 2],
                 "q" => stack.push(ctm),
@@ -96,7 +107,34 @@ fn modify(
                 }
                 _ => {}
             }
+            let span = bytes.next(&op)?;
+            if !paths.is_empty() {
+                match op.operator.as_str() {
+                    "m" | "re" if path_start.is_none() => {
+                        path_start = Some(span.start);
+                        straight = true;
+                    }
+                    "l" | "h" => {}
+                    "n" => path_start = None,
+                    "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
+                        let path = outlines
+                            .next()
+                            .ok_or_else(|| Error::new("paragraph_mapping"))?;
+                        if let Some(&offset) = paths.get(&path.index) {
+                            require(straight, "paragraph_mapping")?;
+                            let start =
+                                path_start.ok_or_else(|| Error::new("paragraph_mapping"))?;
+                            changes.push((start..start, position::start(offset, ctm)?));
+                            changes.push((span.end..span.end, vec![Operation::new("Q", vec![])]));
+                            moved += 1;
+                        }
+                        path_start = None;
+                    }
+                    _ => straight = false,
+                }
+            }
             if shows(&op) {
+                let mut out = Vec::new();
                 let current = native
                     .next()
                     .ok_or_else(|| Error::detail("paragraph_mapping", "native-count"))?;
@@ -115,7 +153,7 @@ fn modify(
                             "TJ",
                             vec![Value::Array(vec![Value::Real(adjust)])],
                         ));
-                        changed = true;
+                        changes.push((span.start..span.start, std::mem::take(&mut out)));
                     }
                     applied = to;
                 }
@@ -123,10 +161,9 @@ fn modify(
                     found += 1;
                     let patch = patches.get(&current.index);
                     if motion == Some([0., 0.]) && patch.is_none() {
-                        out.push(op);
                         continue;
                     }
-                    changed = true;
+                    let mut op = op;
                     if let Some(delta) = motion
                         && patch.is_none_or(|p| !p.text.is_empty())
                     {
@@ -170,6 +207,7 @@ fn modify(
                                 ));
                             }
                         }
+                        changes.push((span, out));
                         continue;
                     }
                     // Preserve implicit newlines, word and character spacing on quote operators.
@@ -178,16 +216,19 @@ fn modify(
                     } else if let Some(last) = op.operands.last_mut() {
                         *last = Value::string_literal("");
                     }
+                    changes.push((span, vec![op]));
                 }
             }
-            out.push(op);
         }
-        if changed {
-            *part = stream(doc, encoded(out)?);
+        if !changes.is_empty() {
+            *part = stream(doc, source::splice(&data, changes)?);
         }
     }
     require(
-        native.next().is_none() && found == selected.len() && stack.is_empty(),
+        native.next().is_none()
+            && found == selected.len()
+            && stack.is_empty()
+            && moved == paths.len(),
         "paragraph_mapping",
     )
     .map_err(|_| Error::detail("paragraph_mapping", "operator-count"))
@@ -317,6 +358,7 @@ fn paint(
     Ok((encoded(ops)?, inserted))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify(
     (before, after): (&[Object], &[Object]),
     removed: &BTreeSet<usize>,
@@ -324,6 +366,7 @@ fn verify(
     patches: &Patches,
     added: &[String],
     flowing: bool,
+    paths: &std::collections::BTreeMap<usize, [f32; 2]>,
     frame: Frame,
 ) -> Result<()> {
     // For the correction tool all original content streams remain byte-for-byte
@@ -345,7 +388,22 @@ fn verify(
         let new = actual
             .next()
             .ok_or_else(|| Error::detail("paragraph_mapping", "missing"))?;
-        let [dx, dy] = if changed {
+        let [dx, dy] = if let Some(&offset) = paths.get(&old.index) {
+            require(
+                old.kind == "Path"
+                    && new.kind == "Path"
+                    && old.stroke == new.stroke
+                    && (old.stroke_width - new.stroke_width).abs() < 0.001
+                    && old
+                        .bounds
+                        .iter()
+                        .zip(new.bounds)
+                        .enumerate()
+                        .all(|(i, (v, w))| (v + offset[i % 2] - w).abs() < 0.05),
+                "paragraph_mapping",
+            )?;
+            offset
+        } else if changed {
             motion.unwrap_or_default()
         } else {
             [0., 0.]
@@ -438,6 +496,89 @@ fn inside(o: &Object, frame: Frame) -> Result<()> {
     )
 }
 
+// Offer a small, explicit move only for an obstacle below the entire
+// original paragraph. Reserve the full column, including the swept area,
+// so a rule, picture or another column cannot be jumped over.
+fn offer_lift(
+    conflict: &mut Conflict,
+    block: &Block,
+    frame: Frame,
+    objects: &[Object],
+    edit: &Edit,
+) {
+    let o = &block.object;
+    let [left, bottom, right, top] = o.bounds;
+    let em = edit.style.points.unwrap_or(o.size);
+    let pad = (em * 0.13).max(0.75);
+    let lift = ((conflict.required - conflict.available) as f32 + pad).ceil();
+    if edit.cover.is_some()
+        || edit.style.font.is_some()
+        || edit.style.offset.unwrap_or_default() != [0.; 2]
+        || conflict.area[3] as f32 > bottom + 1.
+        || lift <= 0.
+        || lift > em * 1.65
+    {
+        return;
+    }
+    let ceiling = top.max(o.matrix[5] + em) + lift + pad;
+    let edge = right.max(
+        left + edit
+            .width
+            .unwrap_or((right - left + 0.3 * o.size).max(o.size * 5.)),
+    );
+    if ceiling > frame.size().1 {
+        return;
+    }
+    let selected: BTreeSet<_> = block.members.iter().copied().collect();
+    if objects.iter().any(|other| {
+        if selected.contains(&other.index) || (other.kind == "Text" && other.text.trim().is_empty())
+        {
+            return false;
+        }
+        let [l, b, r, t] = frame.rect_to_display(other.bounds);
+        l < edge + pad && r > left - pad && b < ceiling && t > bottom - pad
+    }) {
+        return;
+    }
+    conflict.lift = lift as i32;
+}
+
+// Spare strip on the right, in displayed points. Never change a
+// manually sized frame. Leave room for glyph overhang, nearby rules,
+// other columns and the edge of the page, even when the ink is thin.
+fn spare_width(block: &Block, frame: Frame, objects: &[Object]) -> Option<(f32, i32)> {
+    let o = &block.object;
+    let [left, bottom, right, top] = o.bounds;
+    let em = o.size;
+    let width = (right - left + 0.3 * em).max(5. * em);
+    let edge = left + width;
+    // A short stacked expression needs space for a whole sign and
+    // its following delimiter. The same strip and proof checks apply.
+    let fraction = if block.inline.paths.is_empty() {
+        0.10
+    } else {
+        0.20
+    };
+    let mut limit = (frame.size().0 - em).min(edge + (2. * em).min(fraction * width));
+    let selected: BTreeSet<_> = block.members.iter().copied().collect();
+    for other in objects {
+        if selected.contains(&other.index) {
+            continue;
+        }
+        let [l, b, r, t] = frame.rect_to_display(other.bounds);
+        if r <= right || b >= top + 0.25 * em || t <= bottom - 0.25 * em {
+            continue;
+        }
+        // A visible mark with an empty extraction is still an obstacle.
+        if other.kind == "Text" && (r <= l || t <= b) {
+            continue;
+        }
+        limit = limit.min(l - 0.52 * em);
+    }
+    let extra = (limit - edge).floor() as i32;
+    (extra > 0 && width + extra as f32 >= 12.).then_some((width, extra))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply(
     pdfium: &Pdfium,
@@ -450,6 +591,43 @@ pub(super) fn apply(
     edit: &Edit,
     cancel: &AtomicBool,
 ) -> Result<(Vec<u8>, Option<ProofLayout>)> {
+    if edit.cover.is_none()
+        && block
+            .members
+            .iter()
+            .any(|&i| opaque_symbol(&objects[i].text))
+    {
+        // Never translate an unknown code through another font or turn it
+        // into a literal placeholder on deletion, paste or replacement.
+        require(
+            edit.style.font.is_none()
+                && edit.text.matches(SYMBOL).count() == edit.expected.matches(SYMBOL).count(),
+            "paragraph_glyph",
+        )?;
+        let layout = Layout::from_block(&block, &objects, frame);
+        let ranges = layout
+            .styled_ranges(&edit.expected, &edit.text)
+            .ok_or_else(|| Error::new("paragraph_reflow"))?;
+        for (r, range) in layout.runs.iter().zip(ranges) {
+            if opaque_symbol(&objects[r.index].text) {
+                require(
+                    edit.text[range].trim().chars().eq([SYMBOL]),
+                    "paragraph_glyph",
+                )?;
+            }
+        }
+    }
+    if !block.inline.paths.is_empty() || !block.inline.pieces.is_empty() {
+        require(
+            edit.style
+                .points
+                .is_none_or(|v| (v - block.object.size).abs() < 0.001),
+            "paragraph_notation",
+        )?;
+        block
+            .inline
+            .validate(&Layout::from_block(&block, &objects, frame), edit)?;
+    }
     let plan = original::plan(&block, edit, &objects, frame)?;
     if let Some(mut patches) = plan {
         let result = original::encode(doc, id, &content(doc, id)?, &objects, &mut patches, cancel)
@@ -466,6 +644,9 @@ pub(super) fn apply(
                     cancel,
                     true,
                     &mut patches,
+                    &[],
+                    0,
+                    false,
                     false,
                     &Default::default(),
                 )
@@ -481,21 +662,171 @@ pub(super) fn apply(
             other => return other,
         }
     }
-    apply_pass(
-        pdfium,
-        source,
-        doc,
-        id,
-        frame,
-        &objects,
-        &block,
-        edit,
-        cancel,
-        false,
-        &mut Patches::new(),
-        false,
-        &Default::default(),
-    )
+    let first = flow::unchanged_lines(&block, &objects, frame, edit);
+    let compose = |doc: &mut Document, start, compact| {
+        let mut result = apply_pass(
+            pdfium,
+            source,
+            doc,
+            id,
+            frame,
+            &objects,
+            &block,
+            edit,
+            cancel,
+            false,
+            &mut Patches::new(),
+            &[],
+            start,
+            compact,
+            false,
+            &Default::default(),
+        );
+        if start == 0
+            && let Err(e) = &mut result
+            && let Some(conflict) = &mut e.conflict
+        {
+            offer_lift(conflict, &block, frame, &objects, edit);
+        }
+        result
+    };
+    let mut result = compose(doc, first, false);
+    // A hard break can leave unused room in a preceding line. Retry at
+    // most once at normal spacing from the top of the original paragraph.
+    if first > 0
+        && edit.text.contains('\n')
+        && let Err(e) = &result
+        && matches!(e.code, "paragraph_collision" | "paragraph_bounds")
+    {
+        checkpoint(cancel)?;
+        let mut fresh = pdf::load(source)?;
+        match compose(&mut fresh, 0, false) {
+            Err(other) if other.conflict.as_ref().is_some_and(|c| c.lift > 0) => {
+                result = Err(other)
+            }
+            Err(other)
+                if matches!(
+                    other.code,
+                    "paragraph_collision" | "paragraph_bounds" | "paragraph_fit"
+                ) => {}
+            other => return other,
+        }
+    }
+    // Last automatic attempt, before suggesting a manual move. Keep the
+    // original conflict if the narrower spaces cannot safely save a line.
+    if let Err(e) = &result
+        && matches!(e.code, "paragraph_collision" | "paragraph_bounds")
+        && e.conflict
+            .as_ref()
+            .is_some_and(|c| c.area[3] as f32 <= block.object.bounds[1] + 1.)
+        && edit.style.font.is_none()
+        && edit.cover.is_none()
+        && edit.style.offset.unwrap_or_default() == [0.; 2]
+        && edit.text.matches(' ').take(4).count() == 4
+    {
+        checkpoint(cancel)?;
+        let mut fresh = pdf::load(source)?;
+        match compose(&mut fresh, 0, true) {
+            Err(e)
+                if matches!(
+                    e.code,
+                    "paragraph_fit"
+                        | "paragraph_bounds"
+                        | "paragraph_collision"
+                        | "paragraph_reflow"
+                        | "paragraph_output"
+                        | "paragraph_mapping"
+                ) => {}
+            other => return other,
+        }
+    }
+    // Offer a wider frame only after proving the complete alternative
+    // on a separate revision. The current edit and preview stay intact.
+    if let Err(e) = &mut result
+        && matches!(e.code, "paragraph_collision" | "paragraph_bounds")
+        && let Some(conflict) = &mut e.conflict
+        && conflict.lift == 0
+        && conflict.area[3] as f32 <= block.object.bounds[1] + 1.
+        && edit.style.font.is_none()
+        && edit.cover.is_none()
+        && edit.width.is_none()
+        && edit.style.offset.unwrap_or_default() == [0.; 2]
+        && let Some((width, extra)) = spare_width(&block, frame, &objects)
+    {
+        checkpoint(cancel)?;
+        let mut wider = edit.clone();
+        wider.width = Some(width + extra as f32);
+        let mut fresh = pdf::load(source)?;
+        let check = apply_pass(
+            pdfium,
+            source,
+            &mut fresh,
+            id,
+            frame,
+            &objects,
+            &block,
+            &wider,
+            cancel,
+            false,
+            &mut Patches::new(),
+            &[],
+            0,
+            false,
+            false,
+            &Default::default(),
+        );
+        checkpoint(cancel)?;
+        if check.is_ok() {
+            conflict.widen = extra;
+        }
+    }
+    if let Err(e) = &mut result
+        && matches!(e.code, "paragraph_collision" | "paragraph_bounds")
+        && let Some(conflict) = &mut e.conflict
+        && conflict.lift == 0
+        && conflict.widen == 0
+        && conflict.area[3] as f32 <= block.object.bounds[1] + 1.
+        && edit.style.font.is_none()
+        && edit.cover.is_none()
+        && edit.style.offset.unwrap_or_default() == [0.; 2]
+    {
+        let alternative = placement::measured_lift(
+            pdfium,
+            source,
+            frame,
+            &objects,
+            &block,
+            edit,
+            conflict,
+            cancel,
+            |raised| {
+                let mut fresh = pdf::load(source)?;
+                apply_pass(
+                    pdfium,
+                    source,
+                    &mut fresh,
+                    id,
+                    frame,
+                    &objects,
+                    &block,
+                    raised,
+                    cancel,
+                    false,
+                    &mut Patches::new(),
+                    &[],
+                    0,
+                    false,
+                    false,
+                    &Default::default(),
+                )
+            },
+        );
+        checkpoint(cancel)?;
+        if let Ok(Some(lift)) = alternative {
+            conflict.lift = lift;
+        }
+    }
+    result
 }
 #[allow(clippy::too_many_arguments)]
 fn apply_pass(
@@ -510,6 +841,9 @@ fn apply_pass(
     cancel: &AtomicBool,
     preserve: bool,
     patches: &mut Patches,
+    tightening: &[f32],
+    first_run: usize,
+    compact: bool,
     fitted: bool,
     shifts: &std::collections::BTreeMap<usize, [f32; 2]>,
 ) -> Result<(Vec<u8>, Option<ProofLayout>)> {
@@ -529,7 +863,8 @@ fn apply_pass(
         .clone();
     let mut flow = if !preserve && edit.cover.is_none() && edit.style.font.is_none() {
         Some(flow::paint(
-            pdfium, source, doc, id, &parts, frame, objects, block, edit, delta, cancel,
+            pdfium, source, doc, id, &parts, frame, objects, block, edit, delta, tightening,
+            first_run, compact, cancel,
         )?)
     } else {
         None
@@ -538,9 +873,30 @@ fn apply_pass(
         || block.members.iter().copied().collect::<BTreeSet<_>>(),
         |f| f.selected.clone(),
     );
+    let mut paths = std::collections::BTreeMap::new();
+    for (&path, &anchor) in &block.inline.paths {
+        if !selected.contains(&anchor) {
+            continue;
+        }
+        let offset = if let Some(f) = &flow {
+            let new = f
+                .drawn
+                .iter()
+                .find(|r| r.index == anchor)
+                .ok_or_else(|| Error::new("paragraph_mapping"))?;
+            let old = objects[anchor].matrix;
+            let [x, y] = frame.to_user(new.origin);
+            [x - old[4], y - old[5]]
+        } else {
+            motion.unwrap_or_default()
+        };
+        if offset != [0.; 2] {
+            paths.insert(path, offset);
+        }
+    }
     if edit.cover.is_none() {
         modify(
-            doc, &mut parts, objects, &selected, patches, motion, shifts, cancel,
+            doc, &mut parts, objects, &selected, patches, motion, shifts, &paths, cancel,
         )?;
     }
     let mut added = vec![];
@@ -550,7 +906,14 @@ fn apply_pass(
                 std::mem::take(&mut f.ink),
                 f.drawn
                     .iter()
-                    .map(|r| edit.text[r.range.clone()].to_owned())
+                    .map(|r| {
+                        let text = &edit.text[r.range.clone()];
+                        if text.chars().eq([SYMBOL]) && opaque_symbol(&objects[r.index].text) {
+                            objects[r.index].text.clone()
+                        } else {
+                            text.to_owned()
+                        }
+                    })
                     .collect(),
             )
         } else {
@@ -565,29 +928,23 @@ fn apply_pass(
         .map_err(|_| Error::new("invalid_page_reference"))?
         .clone();
     updated.set("Contents", Value::Array(parts));
+    if edit.cover.is_none() && (flow.is_some() || motion.is_some()) {
+        links::relocate(
+            doc,
+            &mut updated,
+            frame,
+            block,
+            objects,
+            edit,
+            flow.as_mut(),
+            delta,
+            cancel,
+        )?;
+    }
     // Append one page dictionary and private objects only. The original byte prefix
     // stays intact, including shared content streams, annotations and other pages.
     doc.objects.insert(id, original_page);
-    let private = doc.objects.split_off(&(first_new, 0));
-    let last = doc.max_id;
-    doc.max_id = first_new - 1;
-    checkpoint(cancel)?;
-    let mut update = lopdf::IncrementalDocument::create_from(source.to_vec(), std::mem::take(doc));
-    update.new_document.max_id = last;
-    update.new_document.objects = private;
-    update
-        .new_document
-        .objects
-        .insert(id, Value::Dictionary(updated));
-    let mut bytes = Vec::new();
-    update
-        .save_to(&mut bytes)
-        .map_err(|_| Error::new("format_pdf_encode"))?;
-    drop(update);
-    require(
-        bytes.starts_with(source) && bytes.len() <= crate::pdf_buffer_budget(),
-        "candidate_bytes_limit",
-    )?;
+    let bytes = append(source, doc, id, updated, first_new, cancel)?;
     let reopened = pdf::load(&bytes)?;
     require(
         crate::audit::annotation_page(&reopened, page)? == (id, frame),
@@ -658,6 +1015,9 @@ fn apply_pass(
                 cancel,
                 preserve,
                 patches,
+                tightening,
+                first_run,
+                compact,
                 true,
                 &corrections,
             );
@@ -670,11 +1030,56 @@ fn apply_pass(
         patches,
         &added,
         flow.is_some(),
+        &paths,
         frame,
     )?;
     if let Some(f) = &flow {
-        flow::verify(f, objects, &after, frame)?;
+        let reduction = flow::verify(f, objects, &after, frame)?;
+        if !reduction.is_empty() && tightening.is_empty() {
+            checkpoint(cancel)?;
+            drop(bytes);
+            drop(flow);
+            drop(after);
+            let mut fresh = pdf::load(source)?;
+            return apply_pass(
+                pdfium, source, &mut fresh, id, frame, objects, block, edit, cancel, preserve,
+                patches, &reduction, first_run, compact, fitted, shifts,
+            );
+        }
     }
     checkpoint(cancel)?;
     Ok((bytes, flow.map(|f| f.proof)))
+}
+
+fn append(
+    source: &[u8],
+    doc: &mut Document,
+    id: ObjectId,
+    mut updated: lopdf::Dictionary,
+    first_new: u32,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>> {
+    let boxes = boxes::preserve(source, doc, id, &mut updated);
+    let private = doc.objects.split_off(&(first_new, 0));
+    let last = doc.max_id;
+    doc.max_id = first_new - 1;
+    checkpoint(cancel)?;
+    let mut update = lopdf::IncrementalDocument::create_from(source.to_vec(), std::mem::take(doc));
+    update.new_document.max_id = last;
+    update.new_document.objects = private;
+    update
+        .new_document
+        .objects
+        .insert(id, Value::Dictionary(updated));
+    let mut bytes = Vec::new();
+    update
+        .save_to(&mut bytes)
+        .map_err(|_| Error::new("format_pdf_encode"))?;
+    drop(update);
+    require(
+        bytes.starts_with(source) && bytes.len() <= crate::pdf_buffer_budget(),
+        "candidate_bytes_limit",
+    )?;
+    boxes::finish(&mut bytes[source.len()..], boxes)?;
+    Ok(bytes)
 }

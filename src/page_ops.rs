@@ -92,9 +92,7 @@ pub(crate) fn source(s: &DocumentSession, use_order: bool) -> Result<Source, &'s
         return Err("Сначала откройте PDF.");
     }
     if s.editor.at_risk() || s.editor.busy() || s.context.at_risk() {
-        return Err(
-            "Завершите или отмените правку и сохраните копию PDF перед управлением страницами.",
-        );
+        return Err("Завершите или отмените правку и сохраните PDF перед управлением страницами.");
     }
     Ok(Source {
         path: s
@@ -118,6 +116,7 @@ pub(crate) fn show(
     open: impl Fn(PathBuf) + 'static,
 ) -> Result<(), slint::PlatformError> {
     let ui = PageWindow::new()?;
+    ui.set_surface_effects(app.get_surface_effects());
     ui.set_dark(app.get_saved_dark());
     ui.set_accent(app.get_saved_accent());
     ui.invoke_apply_theme();

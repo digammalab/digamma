@@ -7,14 +7,16 @@ const PDFIUM: (&str, &str, &str) = (
     "151.0.7881.0",
     "BSD-3-Clause и лицензии компонентов",
 );
+const ONEST: (&str, &str, &str) = ("Onest", "2.001", "SIL Open Font License 1.1");
 const DUAL: &str = "MIT или Apache-2.0";
 const LIBRARIES: &[(&str, &str, &str)] = &[
     ("slint", "1.18.1", "GPL-3.0-only или лицензии Slint"),
+    ONEST,
     ("ratex-render", "0.1.16", "MIT"),
     ("mermaid-rs-renderer", "0.3.1", "MIT"),
     ("exmex", "0.22.0", DUAL),
     ("resvg", "0.48.1", "Apache-2.0 или MIT"),
-    ("pulldown-cmark", "0.13.5", "MIT"),
+    ("pulldown-cmark", "0.13.6", "MIT"),
     ("tempfile", "3.27.0", DUAL),
     ("tiny-skia", "0.12.0", "BSD-3-Clause"),
     ("winit", "0.30.13", "Apache-2.0"),
@@ -28,8 +30,8 @@ const LIBRARIES: &[(&str, &str, &str)] = &[
     ("unicode-segmentation", "1.13.3", DUAL),
     ("arboard", "3.7.0", DUAL),
     ("rfd", "0.17.2", "MIT"),
-    ("serde", "1.0.229", DUAL),
-    ("serde_json", "1.0.154", DUAL),
+    ("serde", "1.0.230", DUAL),
+    ("serde_json", "1.0.157", DUAL),
     ("sha2", "0.11.3", DUAL),
     ("windows-sys", "0.61.2", DUAL),
 ];

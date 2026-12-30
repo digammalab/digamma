@@ -118,10 +118,11 @@ pub(super) fn scan(
         idx.scanned += 1;
         if let Some(book) = &book {
             let (mut row, mut previous) = (0, 0);
-            for (event, r) in
-                Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_WIKILINKS)
-                    .into_offset_iter()
-            {
+            let mut last_hit = None;
+            let options = Options::ENABLE_TABLES
+                | Options::ENABLE_WIKILINKS
+                | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+            for (event, r) in Parser::new_ext(text, options).into_offset_iter() {
                 let Event::Start(Tag::Link { dest_url, .. }) = event else {
                     continue;
                 };
@@ -136,6 +137,10 @@ pub(super) fn scan(
                 {
                     row += text[previous..r.start].matches('\n').count();
                     previous = r.start;
+                    // A Markdown link and its Obsidian twin open the same source line.
+                    if last_hit.replace(row) == Some(row) {
+                        continue;
+                    }
                     idx.sources
                         .push((path.to_owned(), row, text[r].chars().take(100).collect()));
                     remaining -= 1;

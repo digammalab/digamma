@@ -42,7 +42,7 @@ pub(super) struct Search {
     pub(super) refresh: std::cell::Cell<bool>,
 }
 
-fn matches(path: &Path, text: &str, target: &Path) -> Vec<Hit> {
+fn matches(path: &Path, text: &str, target: &Path, root: &Path) -> Vec<Hit> {
     let mut hits = Vec::new();
     let mut seen = HashSet::new();
     let starts = line_starts(text);
@@ -62,7 +62,7 @@ fn matches(path: &Path, text: &str, target: &Path) -> Vec<Hit> {
         } else {
             dest_url.to_string()
         };
-        if let Ok((Some(dest), _)) = links::resolve(Some(path), &url)
+        if let Ok((Some(dest), _)) = links::resolve_in(Some(path), &url, Some(root))
             && dest.canonicalize().is_ok_and(|p| p == target)
         {
             let row = starts
@@ -99,7 +99,7 @@ fn scan(
                 break;
             }
             budget -= text.len() as u64;
-            results.hits.extend(matches(&path, &text, target));
+            results.hits.extend(matches(&path, &text, target, root));
         }
     }
     let complete = folder::visit(root, |path| {
@@ -134,7 +134,7 @@ fn scan(
                 results.incomplete = true;
                 return true;
             };
-            matches(&path, &text, target)
+            matches(&path, &text, target, root)
         };
         results.hits.extend(hits.iter().cloned());
         if let Some(time) = stamp {
@@ -155,8 +155,8 @@ impl State {
         self.search = Search::default();
         self.view.references = Default::default();
         self.view.report = Default::default();
-        let chosen = crate::library::notes_root();
-        self.view.custom_root = chosen.is_some();
+        let chosen = self.file.path.as_deref().and_then(folder::configured);
+        self.view.custom_root = chosen.is_some() && chosen == crate::library::markdown_root();
         let effective = self
             .file
             .path
@@ -165,7 +165,6 @@ impl State {
             .or(chosen.clone());
         self.view.root_label = match effective {
             Some(p) if chosen.as_ref() == Some(&p) => format!("Корень · {}", folder::display(&p)),
-            Some(p) if chosen.is_some() => format!("Вне корня · {}", folder::display(&p)),
             Some(p) => format!("Папка заметки · {}", folder::display(&p)),
             None => "Папка заметки".to_string(),
         }
@@ -245,13 +244,13 @@ pub(crate) fn refresh_links(ui: &AppWindow, tabs: &mut TabManager) {
         }
         return;
     };
-    let root = folder::scope(&target, crate::library::notes_root().as_deref());
+    let root = folder::note_root(&target);
     let old = std::mem::take(&mut n.search.index);
     let drafts = (0..tabs.len())
         .filter_map(|i| {
             let note = tabs.session_at(i)?.markdown.as_ref()?;
             let path = note.file.path.as_ref()?;
-            if !note.dirty() || *path == target || !path.starts_with(&root) {
+            if !note.dirty() || *path == target || !folder::contains(&root, path) {
                 return None;
             }
             Some((path.clone(), note.text.to_string()))
@@ -300,7 +299,7 @@ pub(super) fn setup(
                 .and_then(|n| n.search.results.hits.get(index as usize))
                 .cloned();
             if let Some(hit) = hit {
-                let result = folder::linked(&ui, &tabs, &viewport, hit.path);
+                let result = super::open(&ui, &tabs, &viewport, Some(hit.path));
                 if let Some(n) = tabs
                     .borrow_mut()
                     .active_mut()

@@ -174,6 +174,7 @@ fn snapshots(directory: &Path, slot: usize) -> snapshot_store::Store {
 struct Slot {
     info: Option<Info>,
     free: bool,
+    needs_marker: bool,
     protected: bool,
     damaged: bool,
 }
@@ -202,10 +203,16 @@ fn inspect(directory: &Path, slot: usize) -> Slot {
             bytes: p.bytes.len(),
         })
     });
-    let free = !protected && info.is_none() && (!damaged || best.is_some());
+    let empty = slots.iter().all(|s| matches!(s, Ok(None)));
+    let cleared = slots.iter().all(|s| matches!(s, Ok(Some((_, Body(None))))));
+    // A single newest tombstone hides the previous record but cannot yet
+    // survive loss of that tombstone. Do not reuse the slot until repaired.
+    let needs_marker = !protected && !cleared && matches!(best, Some((_, Body(None))));
+    let free = empty || cleared;
     Slot {
         info,
         free,
+        needs_marker,
         protected,
         damaged,
     }
@@ -315,6 +322,9 @@ impl Store {
     fn protected(&self) -> bool {
         self.slots.iter().any(|s| s.protected)
     }
+    fn needs_repair(&self) -> bool {
+        self.slots.iter().any(|slot| slot.needs_marker)
+    }
     fn capture(&mut self, p: Packet) -> Result<(), String> {
         if self.protected() {
             return Err(
@@ -339,7 +349,15 @@ impl Store {
             .iter()
             .position(|s| s.info.as_ref().is_some_and(|info| info.token.id == id))
         else {
-            return Ok(());
+            if token.is_some() {
+                return Err("Снимок изменился; очистка отменена.".into());
+            }
+            // A retry after only the first marker no longer has a live entry.
+            return if self.needs_repair() {
+                self.refresh()
+            } else {
+                Ok(())
+            };
         };
         if self.protected() {
             return Err("Очистка снимков приостановлена: данные защищены.".into());
@@ -351,17 +369,18 @@ impl Store {
         if token.is_some_and(|t| self.slots[i].info.as_ref().map(|r| &r.token) != Some(t)) {
             return Err("Снимок изменился; очистка отменена.".into());
         }
-        // Two confirmed tombstones prevent a normal fallback from resurrecting a completed record.
-        let result = (|| {
-            for _ in 0..2 {
-                snapshots(&self.directory, i)
-                    .save(&Body(None), decode, encode)
-                    .map_err(message)?;
-            }
-            Ok(())
-        })();
+        self.write_markers(i, 2)
+    }
+    fn write_markers(&mut self, i: usize, count: usize) -> Result<(), String> {
+        let store = snapshots(&self.directory, i);
+        let result = (0..count).try_for_each(|_| store.save(&Body(None), decode, encode));
+        // Reinspect even on error: the first of two writes may have committed.
         self.slots[i] = inspect(&self.directory, i);
-        result
+        result.map_err(message)?;
+        if !self.slots[i].free {
+            return Err("Не удалось подтвердить очистку снимка.".into());
+        }
+        Ok(())
     }
     fn refresh(&mut self) -> Result<(), String> {
         self.slots = (0..SLOTS).map(|i| inspect(&self.directory, i)).collect();
@@ -371,13 +390,8 @@ impl Store {
             );
         }
         for i in 0..SLOTS {
-            if self.slots[i].free {
-                for _ in 0..2 {
-                    snapshots(&self.directory, i)
-                        .save(&Body(None), decode, encode)
-                        .map_err(message)?;
-                }
-                self.slots[i] = inspect(&self.directory, i);
+            if self.slots[i].needs_marker {
+                self.write_markers(i, 1)?;
             }
         }
         Ok(())
@@ -406,6 +420,17 @@ pub struct Sink(Arc<Shared>);
 impl Sink {
     pub fn status(&self) -> Status {
         self.0.status.lock().unwrap().clone()
+    }
+    /// A checkpoint that never reached the queue must still be visible.
+    pub fn fail(&self, key: Key, reason: &str) {
+        let id = self.owner(key);
+        let mut state = self.0.status.lock().unwrap();
+        state.attention = true;
+        state.notice = format!("Резервный снимок не создан: {reason}. Сохраните копию PDF.");
+        if state.failures.len() < 64 || state.failures.contains_key(&id) {
+            let notice = state.notice.clone();
+            state.failures.insert(id, notice);
+        }
     }
     pub fn owner(&self, key: Key) -> String {
         format!("{}:{:x}:{:x}", self.0.run, key.session, key.incarnation)
@@ -504,6 +529,9 @@ impl Runtime {
             std::process::id()
         );
         let store = directory.and_then(Store::open);
+        let resume_clear = store
+            .as_ref()
+            .is_ok_and(|s| !s.protected() && s.needs_repair());
         let status = match &store {
             Ok(s) => Status {
                 entries: s.slots.iter().filter_map(|r| r.info.clone()).collect(),
@@ -599,6 +627,8 @@ impl Runtime {
                 "Восстановление недоступно. {} Сохраните PDF вручную. После устранения причины перезапустите Digamma.",
                 state.notice
             );
+        } else if resume_clear {
+            sink.refresh();
         }
         Self { sink, worker }
     }

@@ -1,0 +1,167 @@
+import { Button, Tool } from "controls.slint";
+import { Theme } from "theme.slint";
+
+export struct DraftFind {
+    open: bool, ticket: int, replace: bool, query: string, replacement: string,
+    sensitive: bool, whole: bool, no-code: bool, in-selection: bool, has-selection: bool,
+    index: int, total: int, line: int, start: int, limited: bool, message: string, error: bool, can-undo: bool,
+}
+
+component QueryField inherits Rectangle {
+    in property <string> placeholder;
+    in property <image> icon;
+    in property <bool> miss;
+    in property <bool> second;
+    in-out property <string> value <=> input.text;
+    callback edited(string);
+    callback command(string);
+    callback cycle();
+    public function activate() { input.focus(); input.select-all(); }
+    height: 34px; min-width: 46px; horizontal-stretch: 1;
+    background: Theme.paper; border-radius: 8px;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: root.miss ? Theme.error : input.has-focus ? Theme.accent : Theme.line;
+    Image {
+        visible: root.width > 145px; x: 10px; y: 8px; width: 18px; height: 18px;
+        source: root.icon; colorize: Theme.muted;
+    }
+    if input.text == "" : Text {
+        x: input.x; width: input.width;
+        text: root.placeholder; font-size: 14px; vertical-alignment: center;
+        color: Theme.muted; overflow: elide;
+    }
+    input := TextInput {
+        x: root.width > 145px ? 36px : 8px; width: max(0px,parent.width - self.x - 8px);
+        height: parent.height; vertical-alignment: center; single-line: true;
+        font-size: 14px; color: Theme.text; accessible-label: root.placeholder;
+        selection-background-color: Theme.accent; selection-foreground-color: Theme.on-accent;
+        edited => {root.edited(self.text);}
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {root.command("find-close"); return accept;}
+            if ev.text == Key.Tab || ev.text == Key.Backtab {root.cycle(); return accept;}
+            if ev.text == Key.Return {
+                root.command(root.second ? "find-one" : ev.modifiers.shift ? "find-prev" : "find-next");
+                return accept;
+            }
+            if ev.text == Key.UpArrow || ev.text == Key.DownArrow {
+                root.command(ev.text == Key.UpArrow ? "find-prev" : "find-next"); return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export component FindBar inherits Rectangle {
+    in property <DraftFind> data;
+    callback action(string,string);
+    private property <bool> small: root.width < 630px;
+    private property <bool> tiny: root.width < 472px;
+    private property <bool> hit: root.data.total > 0;
+    private property <int> ticket: root.data.ticket;
+    private property <bool> notice: root.data.message != "";
+    function start() {
+        query.value = root.data.query; replacement.value = root.data.replacement;
+        query.activate();
+    }
+    init => { root.start(); }
+    changed ticket => { root.start(); }
+    height: 86px + (root.data.replace ? 40px : 0px) + (root.notice && root.small ? 30px : 0px);
+    vertical-stretch: 0;
+    Rectangle {
+        x: 8px; width: parent.width - 16px; height: parent.height - 4px;
+        background: Theme.panel; border-color: Theme.line; border-width: 1px; border-radius: 11px;
+    }
+    frame := Rectangle {
+        width: min(872px, max(0px,parent.width - 30px)); x: (parent.width - self.width)/2;
+        HorizontalLayout {
+            y: 8px; height: 34px; spacing: 4px; cross-axis-alignment: center;
+            Tool {
+                icon: root.data.replace ? @image-url("icons/down.svg") : @image-url("icons/menu-chevron.svg");
+                accessible-label: root.data.replace ? "Скрыть замену" : "Показать замену (Ctrl+H)";
+                clicked => {root.action(root.data.replace ? "find-open" : "find-replace","");}
+            }
+            query := QueryField {
+                placeholder: "Найти в Markdown"; icon: @image-url("icons/search.svg");
+                miss: root.data.query != "" && !root.hit;
+                edited(value) => {root.action("find-query",value);}
+                command(cmd) => {root.action(cmd,"");}
+                cycle => { if root.data.replace {replacement.activate();} else {root.action("find-next","");} }
+            }
+            Text {
+                text: !root.hit ? (root.data.query == "" ? "—" : "0") : (root.data.index+1) + " / " + root.data.total + (root.data.limited ? "+" : "");
+                color: root.hit || root.data.query == "" ? Theme.secondary : Theme.error;
+                font-size: 12px; font-weight: 600; horizontal-alignment: center; min-width: root.tiny ? 26px : 65px;
+            }
+            if !root.tiny : Tool {
+                icon: @image-url("icons/up.svg"); enabled: root.hit;
+                accessible-label: "Назад (Shift+Enter)"; clicked => {root.action("find-prev","");}
+            }
+            Tool {
+                icon: @image-url("icons/down.svg"); enabled: root.hit;
+                accessible-label: "Далее (Enter)"; clicked => {root.action("find-next","");}
+            }
+            Tool {
+                icon: @image-url("icons/close.svg"); accessible-label: "Закрыть поиск (Esc)";
+                clicked => {root.action("find-close","");}
+            }
+        }
+        HorizontalLayout {
+            y: 48px; x: root.tiny ? 0px : 36px; width: parent.width - self.x;
+            height: 34px; spacing: 6px; visible: root.data.replace; cross-axis-alignment: center;
+            replacement := QueryField {
+                placeholder: "Заменить на"; icon: @image-url("icons/swap.svg"); second: true;
+                edited(value) => {root.action("find-value",value);}
+                command(cmd) => {root.action(cmd,"");}
+                cycle => {query.activate();}
+            }
+            Button {
+                text: root.tiny ? "" : "Заменить"; icon: root.tiny ? @image-url("icons/right.svg") : @image-url("");
+                accessible-label: "Заменить текущее совпадение (Enter)"; enabled: root.hit;
+                clicked => {root.action("find-one","");}
+            }
+            Button {
+                text: root.small ? "Все" : "Заменить все";
+                accessible-label: "Заменить все совпадения"; enabled: root.hit && !root.data.limited;
+                primary: true; clicked => {root.action("find-all","");}
+            }
+            if root.data.can-undo : Tool {
+                icon: @image-url("icons/undo.svg"); accessible-label: "Отменить замену";
+                clicked => {root.action("find-undo","");}
+            }
+        }
+        HorizontalLayout {
+            x: root.tiny ? 0px : 36px; width: parent.width - self.x;
+            y: root.data.replace ? 85px : 45px; height: 32px; spacing: 4px; cross-axis-alignment: center;
+            Tool {
+                text: "Aa"; label-size: 12px; active: root.data.sensitive;
+                accessible-label: "Учитывать регистр"; clicked => { root.action("find-case",""); }
+            }
+            Tool {
+                text: root.tiny ? "Слово" : "Слово целиком"; label-size: 12px; active: root.data.whole;
+                accessible-label: "Искать слово целиком"; clicked => {root.action("find-whole","");}
+            }
+            Tool {
+                text: "Без кода"; label-size: 12px; active: root.data.no-code;
+                accessible-label: "Пропустить блоки кода"; clicked => {root.action("find-prose","");}
+            }
+            if root.data.has-selection : Tool {
+                text: root.tiny ? "" : "В выделении"; label-size: 12px;
+                icon: root.tiny ? @image-url("icons/menu-select-all.svg") : @image-url("");
+                active: root.data.in-selection; accessible-label: "Искать только в выделении";
+                clicked => {root.action("find-scope","");}
+            }
+            Text {
+                horizontal-stretch: 1; min-width: 0px; overflow: elide;
+                horizontal-alignment: right; color: root.data.error ? Theme.error : Theme.secondary;
+                font-size: 12px;
+                text: root.notice ? (root.small ? "" : root.data.message)
+                    : root.hit ? "Строка " + root.data.line
+                    : root.data.query != "" ? "Совпадений нет" : root.small ? "" : "Enter · Далее     Shift+Enter · Назад";
+            }
+        }
+        if root.notice && root.small : Text {
+            y: parent.height - 36px; height: 26px; font-size: 12px; color: root.data.error ? Theme.error : Theme.secondary;
+            text: root.data.message; overflow: elide; vertical-alignment: center;
+        }
+    }
+}

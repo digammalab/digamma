@@ -9,6 +9,8 @@ export component SettingsPanel inherits Rectangle {
     in property <[string]> fonts;
     in-out property <int> read-size;
     in-out property <int> edit-size;
+    in-out property <int> md-color;
+    in-out property <bool> md-recover-drafts;
     private property <[string]> sizes: ["12 px", "13 px", "14 px", "15 px", "16 px", "17 px", "18 px", "19 px", "20 px", "21 px", "22 px", "23 px", "24 px", "25 px", "26 px", "27 px", "28 px", "29 px", "30 px", "31 px", "32 px"];
     in-out property <int> read-font;
     in-out property <int> edit-font;
@@ -28,7 +30,17 @@ export component SettingsPanel inherits Rectangle {
     callback focus-cancel();
     focus-cancel => { view.content-y = 0px; cancel.focus(); }
     function focus-at(index: int) {
+        if index == 19 {
+            view.content-y = clamp(-drafts.y + 16px, min(0px, view.visible-height - view.content-height), 0px);
+            drafts.focus();
+            return;
+        }
         if index >= 14 {
+            if index == 18 {
+                view.content-y = clamp(-ink-row.y + 16px, min(0px, view.visible-height - view.content-height), 0px);
+                ink-picker.focus();
+                return;
+            }
             view.content-y = clamp(-font-row.y + 16px, min(0px, view.visible-height - view.content-height), 0px);
             if index == 14 { reader.focus(); } else if index == 15 { reader-size.focus(); }
             else if index == 16 { writer.focus(); } else { writer-size.focus(); }
@@ -52,29 +64,29 @@ export component SettingsPanel inherits Rectangle {
     }
     callback step-focus(bool);
     step-focus(backwards) => {
-        let current = reader.has-focus ? 14 : reader-size.has-focus ? 15 : writer.has-focus ? 16 : writer-size.has-focus ? 17 : density.has-focus ? 13 : scheme.has-focus ? 11 : tint.has-focus ? 12 : restore-toggle.has-focus ? 0 : remember.has-focus ? 1 : (zoom-picker.has-focus ? 2 : (percent-input.has-focus ? 3 : (navigation-toggle.has-focus ? 4 : (navigation-picker.has-focus ? 5 : (inspector-toggle.has-focus ? 6 : (inspector-picker.has-focus ? 7 : (defaults-button.has-focus ? 8 : (apply.has-focus ? 10 : 9))))))));
+        let current = ink-picker.has-focus ? 18 : reader.has-focus ? 14 : reader-size.has-focus ? 15 : writer.has-focus ? 16 : writer-size.has-focus ? 17 : density.has-focus ? 13 : scheme.has-focus ? 11 : tint.has-focus ? 12 : restore-toggle.has-focus ? 0 : remember.has-focus ? 1 : (zoom-picker.has-focus ? 2 : (percent-input.has-focus ? 3 : (navigation-toggle.has-focus ? 4 : (navigation-picker.has-focus ? 5 : (inspector-toggle.has-focus ? 6 : (inspector-picker.has-focus ? 7 : (defaults-button.has-focus ? 8 : (apply.has-focus ? 10 : 9))))))));
         // Visual order starts with appearance, followed by reading and the footer.
-        let step = backwards ? 17 : 1;
-        let next = mod(current + step, 18);
+        let step = backwards ? 19 : 1;
+        let next = mod((drafts.has-focus ? 19 : current) + step, 20);
         if (next == 3 && root.zoom != 0) || (next == 10 && !root.valid) {
-            root.focus-at(mod(next + step,18));
+            root.focus-at(mod(next + step,20));
         } else { root.focus-at(next); }
     }
     background: Theme.overlay;
     TouchArea { }
     DialogCard {
-        width: min(568px,parent.width - 32px); height: min(610px,parent.height - 32px);
+        width: min(620px,parent.width - 32px); height: min(696px,parent.height - 32px);
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
         VerticalLayout {
-            padding: 20px; spacing: 14px;
-            Text { text: "Настройки Digamma"; color: Theme.title; font-size: 19px; font-weight: 600; }
+            padding: 26px; spacing: 16px;
+            Text { text: "Настройки Digamma"; color: Theme.title; font-size: 24px; font-weight: 600; }
             view := ScrollView {
                 vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width;
                 content-height: max(self.visible-height,form.preferred-height);
                 form := VerticalLayout {
                     x: 0px; width: max(0px,view.visible-width - 22px); height: self.preferred-height; spacing: 12px;
-                    Text { text: "Оформление"; color: Theme.title; font-size: 15px; font-weight: 600; }
+                    Text { text: "Оформление"; color: Theme.title; font-size: 17px; font-weight: 600; }
                     appearance := HorizontalLayout {
                         height: 36px; spacing: 10px; cross-axis-alignment: center;
                         Text { text: "Тема"; color: Theme.secondary; font-size: 13px; }
@@ -85,7 +97,7 @@ export component SettingsPanel inherits Rectangle {
                         }
                         Rectangle { width: 10px; }
                         Text { text: "Акцент"; color: Theme.secondary; font-size: 13px; }
-                        Rectangle { width: 14px; height: 14px; border-radius: 7px; background: Theme.accent; }
+                        Rectangle { width: 16px; height: 16px; border-radius: 8px; background: Theme.accent; }
                         tint := ComboBox {
                             model: ["Лес", "Ирис", "Океан", "Ягода"]; current-index <=> root.accent;
                             horizontal-stretch: 1; accessible-label: "Акцентный цвет";
@@ -102,7 +114,7 @@ export component SettingsPanel inherits Rectangle {
                     }
                     Text { text: "Цвета документа и пометок сохраняются. Нажмите «Применить», чтобы запомнить оформление."; wrap: word-wrap; color: Theme.muted; font-size: 12px; }
                     Rectangle { height: 1px; background: Theme.line; }
-                    Text { text: "Markdown"; color: Theme.title; font-size: 15px; font-weight: 600; }
+                    Text { text: "Markdown"; color: Theme.title; font-size: 17px; font-weight: 600; }
                     font-row := HorizontalLayout {
                         height: 34px; spacing: 10px; cross-axis-alignment: center;
                         Text { text: "Шрифт чтения"; width: 130px; color: Theme.secondary; font-size: 13px; }
@@ -127,8 +139,27 @@ export component SettingsPanel inherits Rectangle {
                             accessible-label: "Правка Markdown · размер в пикселях";
                         }
                     }
+                    ink-row := HorizontalLayout {
+                        height: 34px; spacing: 10px; cross-axis-alignment: center;
+                        Text { text: "Цвет текста"; width: 130px; color: Theme.secondary; font-size: 13px; }
+                        ink-picker := ComboBox {
+                            horizontal-stretch: 1; current-index <=> root.md-color;
+                            model: ["Классический", "Графит", "Синий", "Сепия"];
+                            accessible-label: "Цвет текста Markdown для чтения и правки";
+                        }
+                        Rectangle {
+                            width: 92px; height: 32px; border-radius: 8px; background: Theme.paper;
+                            border-width: 1px; border-color: Theme.line;
+                            Text {
+                                text: "Аа Бб"; color: Theme.md-ink; font-size: 17px;
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
+                        }
+                    }
+                    drafts := CheckBox { text: "Восстанавливать черновики Markdown после сбоя"; checked <=> root.md-recover-drafts; }
+                    Text { text: "Текст правок хранится без шифрования в профиле на этом устройстве. После сбоя копии откроются в отдельных вкладках. При отключении снимки открытых заметок удаляются."; wrap: word-wrap; color: Theme.muted; font-size: 12px; }
                     Rectangle { height: 1px; background: Theme.line; }
-                    Text { text: "Окно и чтение"; color: Theme.title; font-size: 15px; font-weight: 600; }
+                    Text { text: "Окно и чтение"; color: Theme.title; font-size: 17px; font-weight: 600; }
                     restore-toggle := CheckBox { text: "Восстанавливать вкладки и позиции чтения"; checked <=> root.restore-tabs; }
                     Text { text: "Снимки правок доступны в меню Digamma → Восстановление PDF."; wrap: word-wrap; color: Theme.muted; font-size: 12px; }
                     remember := CheckBox { text: "Запоминать размер и положение окна"; checked <=> root.remember-window; }
@@ -153,7 +184,7 @@ export component SettingsPanel inherits Rectangle {
                         inspector-picker := ComboBox { model: ["Свойства","Комментарии"]; current-index: root.comments ? 1 : 0; horizontal-stretch: 1;
                             accessible-label: "Режим панели сведений по умолчанию"; selected(v) => { root.comments = self.current-index == 1; } }
                     }
-                    Text { text: "Применение обновит вид текущей вкладки. Изменения документов сохраняются отдельно через «Сохранить копию…»."; wrap: word-wrap; color: Theme.muted; font-size: 12px; }
+                    Text { text: "Применение обновит вид текущей вкладки. Ctrl+S сохраняет PDF в библиотеке по прежнему пути. Ctrl+Shift+S создаёт копию PDF. Удалённые данные могут остаться в файле."; wrap: word-wrap; color: Theme.muted; font-size: 12px; }
                     Text { text: root.notice; wrap: word-wrap; color: Theme.secondary; font-size: 12px; }
                 }
             }

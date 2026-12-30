@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <path d="M4 20V4Q4 2 6 2H14L20 8V11M14 2V8H20" fill="none" stroke="#18162e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path fill="#18162e" fill-rule="evenodd" d="M4 12H21Q23 12 23 14V21Q23 23 21 23H4Q2 23 2 21V14Q2 12 4 12Z
+    M3.5 14H5.4Q8.5 14 8.5 17.5Q8.5 21 5.4 21H3.5Z
+    M5 15.5V19.5H5.4Q7 19.5 7 17.5Q7 15.5 5.4 15.5Z
+    M9.3 14H10.9V15.5H9.3ZM9.3 16.2H10.9V20.1Q10.9 22.1 8.6 22.1V20.8Q9.3 20.8 9.3 20.1Z
+    M11.5 14H13.1L14.2 18.8L15.3 14H16.9L15.1 21H13.3Z
+    M17.2 16.2H18.65V19.1Q18.65 20.5 20 19.4V16.2H21.5V21H20V20.6Q17.2 22.1 17.2 19.3Z"/>
+</svg>

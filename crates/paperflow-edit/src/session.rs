@@ -1,10 +1,15 @@
 //! Revision sessions are implemented here, independently of Slint.
+mod history;
+mod source;
+
+use history::HistoryEntry;
+
 use crate::{Error, Result, checkpoint, digest, native, pdf, require, save};
 use pdfium_render::prelude::Pdfium;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    fs::{File, OpenOptions},
-    io::{Read, Write},
+    fs::File,
+    io::Read,
     marker::PhantomData,
     path::{Path, PathBuf},
     rc::Rc,
@@ -48,8 +53,17 @@ pub struct Summary {
     pub bytes: usize,
     pub history: HistoryInfo,
 }
+/// Source comparisons inside edit/preview/history operations only. The initial
+/// VIEW read and the independent transactional save checks are not included.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SourceIo {
+    pub checks: u64,
+    pub bytes_read: u64,
+    pub cache_hits: u64,
+}
 pub const HISTORY_STEPS: usize = 32;
-/// Extra retained historical bytes, excluding shared original/current/pending.
+/// Extra retained patch data, run tables and unshared snapshot bytes.
+/// The nearest step is kept even if its snapshot alone exceeds this budget.
 pub const HISTORY_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HistoryInfo {
@@ -62,11 +76,6 @@ pub struct HistoryInfo {
 pub enum Direction {
     Undo,
     Redo,
-}
-struct HistoryEntry {
-    bytes: Arc<[u8]>,
-    hash: [u8; 32],
-    page: u32,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Advanced {
@@ -163,13 +172,15 @@ struct Pending {
 struct Session {
     key: Key,
     path: PathBuf,
+    source: source::Source,
     original: Arc<[u8]>,
     current: Arc<[u8]>,
     original_hash: [u8; 32],
     current_hash: [u8; 32],
     saved_hash: [u8; 32],
-    // Monotonic, at most 32 entries: even an evicted history step may have
-    // changed a page still present in current. Undo never removes this proof set.
+    // Save validation covers every page edited in this session. These sets grow
+    // with distinct pages and survive undo, branching and history eviction.
+    // HISTORY_STEPS and HISTORY_BYTES apply only to the undo/redo snapshots.
     edited_pages: BTreeSet<u32>,
     targeted_pages: BTreeSet<u32>,
     pending: Option<Pending>,
@@ -179,22 +190,65 @@ struct Session {
     truncated: bool,
 }
 impl Session {
+    fn validate_written(&self, pdfium: &Pdfium, written: &[u8], cancel: &AtomicBool) -> Result<()> {
+        native::validate_copy(
+            pdfium,
+            (self.original_hash != self.current_hash).then_some(self.original.as_ref()),
+            self.current_hash,
+            written,
+            &self.edited_pages,
+            &self.targeted_pages,
+            cancel,
+        )
+        .map_err(save::validation_error)
+    }
+
+    #[cfg(windows)]
+    fn save_library(
+        &mut self,
+        root: &Path,
+        cancel: &AtomicBool,
+        validate: impl FnOnce(&Self, &[u8]) -> Result<()>,
+    ) -> Result<SaveReceipt> {
+        checkpoint(cancel)?;
+        require(!self.conflicted, "source_changed")?;
+        require(self.pending.is_none(), "save_pending_candidate")?;
+        self.source.invalidate();
+        let published = crate::publish_windows::library::update(
+            root,
+            &self.path,
+            &self.original,
+            &self.current,
+            cancel,
+            |written| validate(self, written),
+        )
+        .inspect_err(|error| {
+            self.conflicted |= matches!(error.code, "source_changed" | "save_library_conflict");
+        })?;
+        // The committed bytes become the source anchor, even after undo/redo.
+        // Do not advance the revision or discard either history branch.
+        self.original = Arc::clone(&self.current);
+        self.original_hash = self.current_hash;
+        self.saved_hash = self.current_hash;
+        // A retained full snapshot of the old source may no longer be shared.
+        self.trim_history(true);
+        Ok(SaveReceipt {
+            key: self.key,
+            output: published.output,
+            bytes: self.current.len(),
+            hash: self.current_hash,
+            source_changed: false,
+            temporary_left: published.temporary_left,
+        })
+    }
+
     fn history_bytes(&self) -> usize {
-        let mut unique: Vec<&Arc<[u8]>> = Vec::new();
-        for bytes in self.undo.iter().chain(&self.redo).map(|h| &h.bytes) {
-            if Arc::ptr_eq(bytes, &self.original)
-                || Arc::ptr_eq(bytes, &self.current)
-                || self
-                    .pending
-                    .as_ref()
-                    .is_some_and(|p| Arc::ptr_eq(bytes, &p.bytes))
-                || unique.iter().any(|old| Arc::ptr_eq(old, bytes))
-            {
-                continue;
-            }
-            unique.push(bytes);
-        }
-        unique.iter().map(|b| b.len()).sum()
+        let mut shared = Vec::new();
+        self.undo
+            .iter()
+            .chain(&self.redo)
+            .map(|h| h.retained(self, &mut shared))
+            .sum()
     }
     fn trim_history(&mut self, prefer_undo: bool) {
         while self.undo.len() + self.redo.len() > HISTORY_STEPS
@@ -236,6 +290,7 @@ struct Ledger {
     next_incarnation: u64,
     next_candidate: u64,
     budget: usize,
+    admit_snapshot: fn(usize) -> bool,
 }
 impl Ledger {
     fn reserve_external(&mut self, bytes: usize) -> Result<()> {
@@ -256,6 +311,7 @@ impl Ledger {
             next_incarnation: 1,
             next_candidate: 1,
             budget: crate::snapshot_budget(),
+            admit_snapshot: crate::snapshot_fits_available_memory,
         }
     }
     fn session(&self, key: Key) -> Result<&Session> {
@@ -301,13 +357,21 @@ impl Ledger {
         }
         unique.iter().map(|v| v.len()).sum()
     }
-    fn insert(&mut self, id: u64, path: PathBuf, source: Arc<[u8]>) -> Result<Summary> {
+    fn check_binding_capacity(&self, bytes: usize) -> Result<()> {
+        require(self.sessions.len() < 4, "edit_document_limit")?;
         require(
-            self.sessions.len() < 4 && self.active_resident() + source.len() <= self.budget,
+            self.active_resident() + bytes <= self.budget && (self.admit_snapshot)(bytes),
             "session_memory_or_count_limit",
-        )?;
+        )
+    }
+    fn insert(&mut self, id: u64, path: PathBuf, source: Arc<[u8]>) -> Result<Summary> {
+        self.check_binding_capacity(source.len())?;
         let key = self.reserve_identity(id)?;
-        self.insert_reserved(key, path, source)
+        // Unlike a pre-existing VIEW reservation this identity is local to
+        // this call; a changed memory estimate must not strand the slot.
+        self.insert_reserved(key, path, source).inspect_err(|_| {
+            self.reserved.remove(&id);
+        })
     }
     fn reserve_identity(&mut self, id: u64) -> Result<Key> {
         require(
@@ -336,14 +400,12 @@ impl Ledger {
     }
     fn insert_reserved(&mut self, key: Key, path: PathBuf, source: Arc<[u8]>) -> Result<Summary> {
         self.reserved(key)?;
-        require(
-            self.sessions.len() < 4 && self.active_resident() + source.len() <= self.budget,
-            "session_memory_or_count_limit",
-        )?;
+        self.check_binding_capacity(source.len())?;
         let hash = digest(&source);
         let s = Session {
             key,
             path,
+            source: source::Source::default(),
             original: Arc::clone(&source),
             current: source,
             original_hash: hash,
@@ -362,12 +424,25 @@ impl Ledger {
         self.reserved.remove(&key.session);
         Ok(summary)
     }
+    fn adopt_copy(&mut self, key: Key, path: &Path) -> Result<()> {
+        let s = self.session_mut(key)?;
+        require(!s.conflicted, "source_changed")?;
+        // The copy must match the immutable baseline, not a dirty current
+        // revision. Changing this one anchor preserves candidates and history.
+        verify_copy(path, &s.original)?;
+        s.source.invalidate();
+        s.path = path.to_owned();
+        Ok(())
+    }
     fn check_source(&mut self, key: Key, cancel: &AtomicBool) -> Result<()> {
         checkpoint(cancel)?;
         let s = self.session_mut(key)?;
         require(!s.conflicted, "source_changed")?;
-        let same = read_source(&s.path).is_ok_and(|bytes| bytes.as_slice() == s.original.as_ref());
-        if !same {
+        if let Err(e) = s.source.check(&s.path, &s.original, cancel) {
+            if e.code == "cancelled" {
+                return Err(e);
+            }
+            s.source.invalidate();
             s.conflicted = true;
             s.pending = None;
             return Err(Error::new("source_changed"));
@@ -382,6 +457,10 @@ impl Ledger {
         require(
             s.key.revision < u64::MAX && self.next_candidate < u64::MAX,
             "identity_exhausted",
+        )?;
+        require(
+            (self.admit_snapshot)(s.current.len()),
+            "session_memory_or_count_limit",
         )?;
         Ok(Arc::clone(&s.current))
     }
@@ -399,8 +478,8 @@ impl Ledger {
             "candidate_already_pending",
         )?;
         require(
-            bytes.len() <= crate::pdf_buffer_budget()
-                && self.active_resident() + bytes.len() <= self.budget,
+            self.active_resident() + bytes.len() <= self.budget
+                && (self.admit_snapshot)(bytes.len()),
             "session_memory_or_count_limit",
         )?;
         let next = self
@@ -431,13 +510,24 @@ impl Ledger {
     }
     fn commit(&mut self, ticket: Candidate, cancel: &AtomicBool) -> Result<Advanced> {
         checkpoint(cancel)?;
-        self.pending(ticket)?;
-        self.check_source(ticket.base, cancel)?;
+        let pending = self.pending(ticket)?;
         let revision = ticket
             .base
             .revision
             .checked_add(1)
             .ok_or_else(|| Error::new("identity_exhausted"))?;
+        let hash = history::checked_hash(&pending.bytes, cancel)?;
+        let previous = HistoryEntry::capture(
+            self.session(ticket.base)?,
+            &pending.bytes,
+            hash,
+            pending.page,
+            None,
+            cancel,
+        )?;
+        // Check the external source after potentially expensive diffing,
+        // immediately before moving the validated candidate into the ledger.
+        self.check_source(ticket.base, cancel)?;
         checkpoint(cancel)?;
         let s = self.session_mut(ticket.base)?;
         let pending = s
@@ -445,17 +535,13 @@ impl Ledger {
             .take()
             .ok_or_else(|| Error::new("candidate_not_pending"))?;
         // The serialized, validated candidate becomes current at this point.
-        s.undo.push_back(HistoryEntry {
-            bytes: Arc::clone(&s.current),
-            hash: s.current_hash,
-            page: pending.page,
-        });
+        s.undo.push_back(previous);
         s.redo.clear();
         s.edited_pages.insert(pending.page);
         if pending.targeted {
             s.targeted_pages.insert(pending.page);
         }
-        s.current_hash = digest(&pending.bytes);
+        s.current_hash = hash;
         s.current = pending.bytes;
         s.key.revision = revision;
         s.trim_history(true);
@@ -487,17 +573,48 @@ impl Ledger {
         })
     }
     fn history(&mut self, key: Key, direction: Direction, cancel: &AtomicBool) -> Result<Advanced> {
+        self.history_with(key, direction, cancel, |_| Ok(()))
+            .map(|(event, ())| event)
+    }
+
+    fn restored(&self, key: Key, direction: Direction, cancel: &AtomicBool) -> Result<Arc<[u8]>> {
         checkpoint(cancel)?;
-        self.history_target(key, direction)?;
-        self.check_source(key, cancel)?;
-        // Moving an old snapshot to current can change which bytes count as
-        // active. Refuse before touching either stack if the memory reservation
-        // would be exceeded; a staged reader is then simply dropped.
-        let target = &self.history_target(key, direction)?.bytes;
+        let target = self.history_target(key, direction)?;
+        let s = self.session(key)?;
+        let fixed = self.active_with(Some((key.session, &s.original)));
+        let bytes = target.restore(
+            s,
+            self.budget.saturating_sub(fixed),
+            self.admit_snapshot,
+            cancel,
+        )?;
         require(
-            self.active_with(Some((key.session, target))) <= self.budget,
+            self.active_with(Some((key.session, &bytes))) <= self.budget,
             "session_memory_or_count_limit",
         )?;
+        Ok(bytes)
+    }
+
+    fn history_with<T>(
+        &mut self,
+        key: Key,
+        direction: Direction,
+        cancel: &AtomicBool,
+        stage: impl FnOnce(Arc<[u8]>) -> Result<T>,
+    ) -> Result<(Advanced, T)> {
+        let bytes = self.restored(key, direction, cancel)?;
+        let target = self.history_target(key, direction)?;
+        let previous = HistoryEntry::capture(
+            self.session(key)?,
+            &bytes,
+            target.hash,
+            target.page,
+            Some(target),
+            cancel,
+        )?;
+        checkpoint(cancel)?;
+        let reader = stage(Arc::clone(&bytes))?;
+        self.check_source(key, cancel)?;
         checkpoint(cancel)?;
         let s = self.session_mut(key)?;
         let target = match direction {
@@ -505,25 +622,23 @@ impl Ledger {
             Direction::Redo => s.redo.pop_back(),
         }
         .expect("checked history target");
-        let previous = HistoryEntry {
-            bytes: Arc::clone(&s.current),
-            hash: s.current_hash,
-            page: target.page,
-        };
         match direction {
             Direction::Undo => s.redo.push_back(previous),
             Direction::Redo => s.undo.push_back(previous),
         };
-        s.current = target.bytes;
+        s.current = bytes;
         s.current_hash = target.hash;
         s.key.revision += 1;
         s.trim_history(direction == Direction::Undo);
-        Ok(Advanced {
-            before: key,
-            after: s.key,
-            changed_page: target.page,
-            invalidate_all_document_caches: true,
-        })
+        Ok((
+            Advanced {
+                before: key,
+                after: s.key,
+                changed_page: target.page,
+                invalidate_all_document_caches: true,
+            },
+            reader,
+        ))
     }
     fn close(&mut self, key: Key) -> Result<()> {
         if let Some(reserved) = self.reserved.get(&key.session) {
@@ -540,18 +655,55 @@ impl Ledger {
         self.sessions.remove(&key.session);
         Ok(())
     }
+    fn export_copy(&mut self, key: Key, output: &Path, cancel: &AtomicBool) -> Result<CopyReceipt> {
+        self.check_source(key, cancel)?;
+        let s = self.session(key)?;
+        checkpoint(cancel)?;
+        save::copy(&s.path, output, &s.current, cancel, |written| {
+            require(digest(written) == s.current_hash, "save_bytes_mismatch")
+        })?;
+        Ok(CopyReceipt {
+            key,
+            bytes: s.current.len(),
+            hash: s.current_hash,
+        })
+    }
 }
-fn read_source(path: &Path) -> Result<Vec<u8>> {
+/// Compare an imported PDF with an immutable VIEW or EDIT baseline without
+/// allocating another full PDF buffer.
+pub fn verify_copy(path: &Path, baseline: &[u8]) -> Result<()> {
     let file = File::open(path).map_err(|e| Error::detail("source_io_error", e))?;
-    let mut bytes = Vec::new();
-    file.take(crate::pdf_buffer_budget() as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| Error::detail("source_io_error", e))?;
+    source::compare(
+        file,
+        baseline,
+        &AtomicBool::new(false),
+        &mut SourceIo::default(),
+    )
+}
+
+/// Read exactly the previously budgeted size. A growing file must not cause
+/// another large allocation before the caller can reject it.
+pub fn read_snapshot(path: &Path, size: u64) -> Result<Arc<[u8]>> {
     require(
-        bytes.len() <= crate::pdf_buffer_budget(),
+        size <= crate::pdf_buffer_budget() as u64,
         "pdf_memory_budget",
     )?;
-    Ok(bytes)
+    require(
+        crate::snapshot_fits_available_memory(size as usize),
+        "session_memory_or_count_limit",
+    )?;
+    let io = |e| Error::detail("source_io_error", e);
+    let mut file = File::open(path).map_err(io)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size as usize)
+        .map_err(|_| Error::new("session_memory_or_count_limit"))?;
+    (&mut file).take(size).read_to_end(&mut bytes).map_err(io)?;
+    require(
+        bytes.len() == size as usize && file.read(&mut [0]).map_err(io)? == 0,
+        "source_changed",
+    )?;
+    Ok(Arc::from(bytes))
 }
 
 /// Worker-side owner. Construct inside the thread that owns PDFium. This type
@@ -585,7 +737,11 @@ impl<'a> Engine<'a> {
     pub fn open(&mut self, session: u64, path: &Path, cancel: &AtomicBool) -> Result<Summary> {
         self.owner()?;
         checkpoint(cancel)?;
-        let bytes = Arc::from(read_source(path)?);
+        let size = path
+            .metadata()
+            .map_err(|e| Error::detail("source_io_error", e))?
+            .len();
+        let bytes = read_snapshot(path, size)?;
         self.open_snapshot(session, path, bytes, cancel)
     }
     /// Bind an already displayed immutable VIEW snapshot, refusing a changed
@@ -603,6 +759,17 @@ impl<'a> Engine<'a> {
             session != 0 && !self.ledger.sessions.contains_key(&session),
             "session_id_in_use_or_invalid",
         )?;
+        self.bind_snapshot(session, None, path, bytes, cancel)
+    }
+
+    fn bind_snapshot(
+        &mut self,
+        session: u64,
+        reserved: Option<Key>,
+        path: &Path,
+        bytes: Arc<[u8]>,
+        cancel: &AtomicBool,
+    ) -> Result<Summary> {
         let path = path
             .canonicalize()
             .map_err(|e| Error::detail("source_io_error", e))?;
@@ -610,15 +777,21 @@ impl<'a> Engine<'a> {
             bytes.len() <= crate::pdf_buffer_budget(),
             "pdf_memory_budget",
         )?;
+        self.ledger.check_binding_capacity(bytes.len())?;
         let doc = pdf::load(&bytes)?;
         pdf::pages(&doc)?;
         checkpoint(cancel)?;
         drop(doc);
-        require(
-            read_source(&path)?.as_slice() == bytes.as_ref(),
-            "source_changed",
-        )?;
-        self.ledger.insert(session, path, bytes)
+        let mut source = source::Source::default();
+        source.check(&path, &bytes, cancel)?;
+        checkpoint(cancel)?;
+        let summary = match reserved {
+            Some(key) => self.ledger.insert_reserved(key, path, bytes)?,
+            None => self.ledger.insert(session, path, bytes)?,
+        };
+        source.io = SourceIo::default();
+        self.ledger.session_mut(summary.key)?.source = source;
+        Ok(summary)
     }
     /// Account for VIEW snapshots not yet transferred to this ledger. The
     /// caller stays on the owner thread; retained bytes respect the machine budget.
@@ -640,6 +813,11 @@ impl<'a> Engine<'a> {
         self.owner()?;
         Ok(self.ledger.session(key)?.summary())
     }
+    /// Retarget the source guard only after verifying the library copy.
+    pub fn adopt_copy(&mut self, key: Key, path: &Path) -> Result<()> {
+        self.owner()?;
+        self.ledger.adopt_copy(key, path)
+    }
     /// Issue the same identity used by all VIEW requests, including documents
     /// that will never be editable. Close releases an unused reservation.
     pub fn reserve_view_identity(&mut self, session: u64) -> Result<Key> {
@@ -656,22 +834,7 @@ impl<'a> Engine<'a> {
         self.owner()?;
         checkpoint(cancel)?;
         self.ledger.reserved(key)?;
-        require(
-            bytes.len() <= crate::pdf_buffer_budget(),
-            "pdf_memory_budget",
-        )?;
-        let path = path
-            .canonicalize()
-            .map_err(|e| Error::detail("source_io_error", e))?;
-        let doc = pdf::load(&bytes)?;
-        pdf::pages(&doc)?;
-        drop(doc);
-        checkpoint(cancel)?;
-        require(
-            read_source(&path)?.as_slice() == bytes.as_ref(),
-            "source_changed",
-        )?;
-        self.ledger.insert_reserved(key, path, bytes)
+        self.bind_snapshot(key.session, Some(key), path, bytes, cancel)
     }
     pub fn resident_bytes(&self) -> usize {
         self.ledger.resident()
@@ -682,9 +845,20 @@ impl<'a> Engine<'a> {
     /// Stage a reader from this exact retained target before accepting history.
     pub fn history_snapshot(&self, key: Key, direction: Direction) -> Result<Arc<[u8]>> {
         self.owner()?;
-        Ok(Arc::clone(
-            &self.ledger.history_target(key, direction)?.bytes,
-        ))
+        self.ledger
+            .restored(key, direction, &AtomicBool::new(false))
+    }
+    /// Validate the reader against the very same immutable buffer that will
+    /// become current. A failed stage leaves both stacks and revision intact.
+    pub fn history_with<T>(
+        &mut self,
+        key: Key,
+        direction: Direction,
+        cancel: &AtomicBool,
+        stage: impl FnOnce(Arc<[u8]>) -> Result<T>,
+    ) -> Result<(Advanced, T)> {
+        self.owner()?;
+        self.ledger.history_with(key, direction, cancel, stage)
     }
     pub fn history(
         &mut self,
@@ -700,6 +874,10 @@ impl<'a> Engine<'a> {
     }
     pub fn prepare_metrics(&self) -> PrepareMetrics {
         self.metrics
+    }
+    pub fn source_io(&self, key: Key) -> Result<SourceIo> {
+        self.owner()?;
+        Ok(self.ledger.session(key)?.source.io)
     }
     pub fn catalog(&self, key: Key, page: u32, cancel: &AtomicBool) -> Result<Vec<Entry>> {
         self.owner()?;
@@ -1125,6 +1303,30 @@ impl<'a> Engine<'a> {
             pixels,
         })
     }
+    /// Publish this session's committed revision only to its own library PDF.
+    /// A failed eligibility check never falls back to overwriting another path.
+    pub fn save_library(
+        &mut self,
+        key: Key,
+        root: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<SaveReceipt> {
+        self.owner()?;
+        checkpoint(cancel)?;
+        let session = self.ledger.session_mut(key)?;
+        #[cfg(windows)]
+        {
+            session.save_library(root, cancel, |s, written| {
+                s.validate_written(self.pdfium, written, cancel)
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (session, root);
+            Err(Error::new("save_library_unsupported"))
+        }
+    }
+
     /// Transactional product save. Never overwrites an existing destination,
     /// including the original. Source conflict allows recovery of CURRENT to a
     /// distinct new file, but remains sticky and continues to block mutations.
@@ -1133,6 +1335,26 @@ impl<'a> Engine<'a> {
         key: Key,
         output: &Path,
         cancel: &AtomicBool,
+    ) -> Result<SaveReceipt> {
+        self.publish_copy(key, output, cancel, true)
+    }
+
+    /// Export a separate checked PDF without marking the library original saved.
+    pub fn save_detached_copy(
+        &mut self,
+        key: Key,
+        output: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<SaveReceipt> {
+        self.publish_copy(key, output, cancel, false)
+    }
+
+    fn publish_copy(
+        &mut self,
+        key: Key,
+        output: &Path,
+        cancel: &AtomicBool,
+        mark_saved: bool,
     ) -> Result<SaveReceipt> {
         self.owner()?;
         checkpoint(cancel)?;
@@ -1143,19 +1365,13 @@ impl<'a> Engine<'a> {
         s.conflicted |= guard.changed;
         let source_changed = s.conflicted;
         let published = save::copy(&s.path, output, &s.current, cancel, |written| {
-            native::validate_copy(
-                self.pdfium,
-                &s.current,
-                written,
-                &s.edited_pages,
-                &s.targeted_pages,
-                cancel,
-            )
-            .map_err(|error| Error::detail("save_validation_failed", error))
+            s.validate_written(self.pdfium, written, cancel)
         })?;
         // The owner thread cannot advance/close this session during the call.
         // No fallible action belongs between publication and the saved baseline.
-        s.saved_hash = s.current_hash;
+        if mark_saved {
+            s.saved_hash = s.current_hash;
+        }
         Ok(SaveReceipt {
             key,
             output: published.output,
@@ -1203,18 +1419,18 @@ impl<'a> Engine<'a> {
             })
             .or_else(|_| std::path::absolute(source))
             .map_err(|e| Error::detail("save_io_error", e))?;
-        let source_changed =
-            !read_source(&source).is_ok_and(|original| digest(&original) == original_hash);
+        let source_changed = !source::matches_digest(&source, original_hash, cancel);
         let published = save::copy(&source, output, bytes, cancel, |written| {
             native::validate_copy(
                 self.pdfium,
-                bytes,
+                None,
+                current_hash,
                 written,
                 &BTreeSet::new(),
                 &BTreeSet::new(),
                 cancel,
             )
-            .map_err(|e| Error::detail("save_validation_failed", e))
+            .map_err(save::validation_error)
         })?;
         Ok(RecoveryReceipt {
             output: published.output,
@@ -1224,8 +1440,8 @@ impl<'a> Engine<'a> {
             temporary_left: published.temporary_left,
         })
     }
-    /// Diagnostic export only: create_new, no transaction or saved baseline.
-    /// Once create_new succeeds, writing is a non-cancellable publish.
+    /// A diagnostic export uses the same no-clobber publication as a product
+    /// copy, but never changes the saved baseline.
     pub fn export_copy(
         &mut self,
         key: Key,
@@ -1233,31 +1449,7 @@ impl<'a> Engine<'a> {
         cancel: &AtomicBool,
     ) -> Result<CopyReceipt> {
         self.owner()?;
-        self.ledger.check_source(key, cancel)?;
-        let s = self.ledger.session(key)?;
-        checkpoint(cancel)?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(output)
-            .map_err(|e| {
-                Error::detail(
-                    if e.kind() == std::io::ErrorKind::AlreadyExists {
-                        "output_already_exists"
-                    } else {
-                        "output_io_error"
-                    },
-                    e,
-                )
-            })?;
-        file.write_all(&s.current)
-            .and_then(|_| file.sync_all())
-            .map_err(|e| Error::detail("output_io_error", e))?;
-        Ok(CopyReceipt {
-            key,
-            bytes: s.current.len(),
-            hash: s.current_hash,
-        })
+        self.ledger.export_copy(key, output, cancel)
     }
     pub fn close(&mut self, key: Key) -> Result<()> {
         self.owner()?;

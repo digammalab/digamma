@@ -1,6 +1,6 @@
 import { ScrollView, AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Button, Tool, DialogCard } from "controls.slint";
+import { Button, Tool, DialogCard, DocumentIcon, DocumentGlyph } from "controls.slint";
 
 export struct LibraryInfo {
     name: string, version: string, license: string,
@@ -30,6 +30,7 @@ export component WindowControls inherits HorizontalLayout {
 }
 
 component MenuItem inherits Rectangle {
+    in property <DocumentIcon> kind;
     in property <string> label;
     in property <string> shortcut;
     in property <image> icon;
@@ -37,7 +38,7 @@ component MenuItem inherits Rectangle {
     in property <bool> attention;
     out property <bool> has-focus: keys.has-focus;
     callback activate();
-    height: 34px; border-radius: 9px;
+    height: 38px; border-radius: 19px;
     border-width: keys.has-focus ? 1px : 0px; border-color: Theme.accent;
     forward-focus: keys;
     accessible-role: button;
@@ -47,9 +48,10 @@ component MenuItem inherits Rectangle {
     background: !enabled ? transparent : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.selected : keys.has-focus ? Theme.row : transparent;
     private property <color> ink: !enabled ? Theme.disabled : hit.has-hover ? Theme.accent : Theme.text;
     HorizontalLayout {
-        padding-left: 12px; padding-right: 12px; spacing: 11px; cross-axis-alignment: center;
-        Image { source: root.icon; colorize: root.ink; width: 18px; height: 18px; }
-        Text { text: root.label; font-size: 13px; font-weight: 500; color: root.ink; horizontal-stretch: 1; }
+        padding-left: 12px; padding-right: 12px; spacing: 12px; cross-axis-alignment: center;
+        if root.kind == DocumentIcon.other : Image { source: root.icon; colorize: root.ink; width: 20px; height: 20px; }
+        if root.kind != DocumentIcon.other : DocumentGlyph { kind: root.kind; width: 20px; height: 20px; }
+        Text { text: root.label; font-size: 14px; font-weight: 500; color: root.ink; horizontal-stretch: 1; }
         Text { text: root.shortcut; font-size: 12px; color: root.attention ? Theme.error : Theme.muted; }
     }
     hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.activate(); } }
@@ -65,10 +67,13 @@ component MenuItem inherits Rectangle {
     }
 }
 
-export enum MenuAction { open, create, project, library, pages, png, txt, print, details, find, save, close-tab, fullscreen, recover, settings, about, exit }
+export enum MenuAction { open, create, project, library, pages, png, txt, print, details, find, save, close-tab, fullscreen, recover, settings, about, exit, save-library }
 
 export component AppMenu inherits Rectangle {
     in property <bool> can-save;
+    in property <bool> markdown;
+    in property <bool> library-pdf;
+    in property <bool> can-save-library;
     in property <bool> can-read;
     in property <bool> reading;
     in property <bool> has-tab;
@@ -100,11 +105,13 @@ export component AppMenu inherits Rectangle {
         } else if library-item.has-focus {
             if back { project.focus(); } else if root.document {doc.focus();} else if root.can-save { save.focus(); } else if root.has-tab { close-tab.focus(); } else { recover.focus(); }
         } else if doc.has-focus {
-            if back {library-item.focus();} else if root.can-save {save.focus();} else {close-tab.focus();}
+            if back {library-item.focus();} else if save-library.enabled {save-library.focus();} else if root.can-save {save.focus();} else {close-tab.focus();}
+        } else if save-library.has-focus {
+            if back {doc.focus();} else if root.can-save {save.focus();} else {close-tab.focus();}
         } else if save.has-focus {
-            if back {if root.document {doc.focus();} else {library-item.focus();}} else { close-tab.focus(); }
+            if back {if save-library.enabled {save-library.focus();} else if root.document {doc.focus();} else {library-item.focus();}} else { close-tab.focus(); }
         } else if close-tab.has-focus {
-            if !back { if root.can-read { full.focus(); } else { recover.focus(); } } else if root.can-save { save.focus(); } else if root.document {doc.focus();} else { library-item.focus(); }
+            if !back { if root.can-read { full.focus(); } else { recover.focus(); } } else if root.can-save { save.focus(); } else if save-library.enabled {save-library.focus();} else if root.document {doc.focus();} else { library-item.focus(); }
         } else if full.has-focus {
             if back { close-tab.focus(); } else { recover.focus(); }
         } else if recover.has-focus {
@@ -115,77 +122,89 @@ export component AppMenu inherits Rectangle {
             if back { settings.focus(); } else { quit.focus(); }
         } else if back { about.focus(); } else { open-file.focus(); }
     }
-    width: 298px; height: root.sub ? (root.pdf ? 268px : 232px) : root.document ? 426px : 414px;
-    border-radius: 16px; background: Theme.paper;
+    // A short window must still expose the last command without scrolling.
+    in property <length> room;
+    private property <length> row-height: root.library-pdf
+        ? clamp(floor((room - 20px) / 13px) * 1px, 28px, 38px)
+        : clamp(floor((room - 28px) / 12px) * 1px, 30px, 38px);
+    width: 338px;
+    height: root.sub ? (root.pdf ? 30px + 7 * row-height : 28px + 6 * row-height)
+        : root.document ? 20px + (root.library-pdf ? 13 : 12) * row-height : 46px + 11 * row-height;
+    border-radius: Theme.radius-panel; background: Theme.popup;
     border-color: Theme.line; border-width: 1px;
-    drop-shadow-offset-y: 8px; drop-shadow-blur: 24px; drop-shadow-color: #22185633;
+    drop-shadow-offset-y: 8px; drop-shadow-blur: 24px; drop-shadow-color: Theme.shade;
     VerticalLayout {
         visible: root.sub;
         padding: 9px; spacing: 2px;
-        go-back := MenuItem { label:"Главное меню"; icon:@image-url("icons/left.svg"); activate=>{root.sub=false;doc.focus();} }
-        pages := MenuItem { visible:root.pdf; height:root.pdf ? 34px : 0px; label:"Страницы и защита PDF…"; icon:@image-url("icons/pages.svg"); activate=>{root.choose(MenuAction.pages);} }
-        png := MenuItem { label:"Страница в PNG…"; icon:@image-url("icons/save.svg"); activate=>{root.choose(MenuAction.png);} }
-        txt := MenuItem { label:"Текст страницы в TXT…"; icon:@image-url("icons/file.svg"); activate=>{root.choose(MenuAction.txt);} }
-        print := MenuItem { label:"Печать страницы…"; shortcut:"Ctrl+P"; icon:@image-url("icons/print.svg"); activate=>{root.choose(MenuAction.print);} }
-        find := MenuItem { label:"Найти"; shortcut:"Ctrl+F"; icon:@image-url("icons/search.svg"); activate=>{root.choose(MenuAction.find);} }
-        details := MenuItem { label:"Свойства документа"; shortcut:"Ctrl+D"; icon:@image-url("icons/info.svg"); activate=>{root.choose(MenuAction.details);} }
+        go-back := MenuItem { height: root.row-height; label:"Главное меню"; icon:@image-url("icons/left.svg"); activate=>{root.sub=false;doc.focus();} }
+        pages := MenuItem { visible:root.pdf; height:root.pdf ? root.row-height : 0px; label:"Страницы и защита PDF…"; icon:@image-url("icons/pages.svg"); activate=>{root.choose(MenuAction.pages);} }
+        png := MenuItem { height: root.row-height; label:"Страница в PNG…"; icon:@image-url("icons/save.svg"); activate=>{root.choose(MenuAction.png);} }
+        txt := MenuItem { height: root.row-height; label:"Текст страницы в TXT…"; icon:@image-url("icons/file.svg"); activate=>{root.choose(MenuAction.txt);} }
+        print := MenuItem { height: root.row-height; label:"Печать страницы…"; shortcut:"Ctrl+P"; icon:@image-url("icons/print.svg"); activate=>{root.choose(MenuAction.print);} }
+        find := MenuItem { height: root.row-height; label:"Найти"; shortcut:"Ctrl+F"; icon:@image-url("icons/search.svg"); activate=>{root.choose(MenuAction.find);} }
+        details := MenuItem { height: root.row-height; label:"Свойства документа"; shortcut:"Ctrl+D"; icon:@image-url("icons/info.svg"); activate=>{root.choose(MenuAction.details);} }
     }
     VerticalLayout {
         visible: !root.sub;
         padding: 9px; spacing: root.document ? 0px : 2px;
-        open-file := MenuItem {
+        open-file := MenuItem { height: root.row-height;
             label: "Открыть файл…"; icon: @image-url("icons/folder.svg"); shortcut: "Ctrl+O";
             activate => { root.choose(MenuAction.open); }
         }
-        create := MenuItem {
-            label: "Новая заметка Markdown"; icon: @image-url("icons/md-note.svg");
+        create := MenuItem { height: root.row-height;
+            label: "Новая заметка Markdown"; kind: DocumentIcon.markdown;
             activate => { root.choose(MenuAction.create); }
         }
-        project := MenuItem {
+        project := MenuItem { height: root.row-height;
             label: "Открыть папку Markdown…"; icon: @image-url("icons/md-folder.svg");
             activate => { root.choose(MenuAction.project); }
         }
-        library-item := MenuItem {
-            label: "Библиотека и заметки"; shortcut: "Ctrl+Shift+L"; icon: @image-url("icons/menu-backlinks.svg");
+        library-item := MenuItem { height: root.row-height;
+            label: "Библиотека и заметки"; shortcut: "Ctrl+Shift+L"; icon: @image-url("icons/md-library.svg");
             activate => { root.choose(MenuAction.library); }
         }
         doc := MenuItem {
-            visible: root.document; height: root.document ? 34px : 0px;
-            label: root.pdf ? "Документ PDF" : "Документ DjVu"; icon: @image-url("icons/pages.svg"); shortcut:"›";
+            visible: root.document; height: root.document ? root.row-height : 0px;
+            label: root.pdf ? "Документ PDF" : "Документ DjVu"; kind: root.pdf ? DocumentIcon.pdf : DocumentIcon.djvu; shortcut:"›";
             activate => { root.sub=true;go-back.focus(); }
         }
-        save := MenuItem {
-            label: "Сохранить копию…"; icon: @image-url("icons/save.svg"); shortcut: "Ctrl+Shift+S";
+        save-library := MenuItem {
+            visible: root.library-pdf; height: self.visible ? root.row-height : 0px;
+            label: "Сохранить"; icon: @image-url("icons/save-library.svg"); shortcut: "Ctrl+S";
+            enabled: self.visible && root.can-save-library; activate => { root.choose(MenuAction.save-library); }
+        }
+        save := MenuItem { height: root.row-height;
+            label: root.markdown ? "Сохранить как…" : "Сохранить копию…"; icon: @image-url("icons/menu-save-as.svg"); shortcut: "Ctrl+Shift+S";
             enabled: root.can-save; activate => { root.choose(MenuAction.save); }
         }
-        close-tab := MenuItem {
+        close-tab := MenuItem { height: root.row-height;
             label: "Закрыть вкладку"; icon: @image-url("icons/close.svg"); shortcut: "Ctrl+W";
             enabled: root.has-tab; activate => { root.choose(MenuAction.close-tab); }
         }
         Rectangle { height: 1px; background: Theme.line; }
-        full := MenuItem {
+        full := MenuItem { height: root.row-height;
             label: root.reading ? "Выйти из полного экрана" : "На весь экран";
             shortcut: "F11"; enabled: root.can-read;
             icon: root.reading ? @image-url("icons/shrink.svg") : @image-url("icons/expand.svg");
             activate => { root.choose(MenuAction.fullscreen); }
         }
-        recover := MenuItem {
+        recover := MenuItem { height: root.row-height;
             label: "Восстановление PDF"; icon: @image-url("icons/history.svg");
             shortcut: root.recovery-attention ? "!" : root.count > 0 ? root.count + "" : "";
             attention: root.recovery-attention;
             activate => { root.choose(MenuAction.recover); }
         }
-        settings := MenuItem {
+        settings := MenuItem { height: root.row-height;
             label: "Настройки"; icon: @image-url("icons/settings.svg");
             shortcut: root.settings-attention ? "!" : ""; attention: root.settings-attention;
             activate => { root.choose(MenuAction.settings); }
         }
-        about := MenuItem {
+        about := MenuItem { height: root.row-height;
             label: "О программе"; icon: @image-url("icons/info.svg");
             activate => { root.choose(MenuAction.about); }
         }
         Rectangle { height: 1px; background: Theme.line; }
-        quit := MenuItem {
+        quit := MenuItem { height: root.row-height;
             label: "Выход"; icon: @image-url("icons/exit.svg"); shortcut: "Alt+F4";
             activate => { root.choose(MenuAction.exit); }
         }
@@ -193,37 +212,41 @@ export component AppMenu inherits Rectangle {
 }
 
 export component TabMenu inherits Rectangle {
+    in property <DocumentIcon> kind;
     in property <string> title;
     in property <bool> has-left;
     in property <bool> has-right;
+    private property <bool> single: !root.has-left && !root.has-right;
     callback choose(int);
     callback start();
     callback step(bool);
     start => { activate.focus(); }
     step(back) => {
         if folder-item.has-focus {
-            if !back { terminal-item.focus(); } else if root.has-right { right-item.focus(); }
+            if !back { terminal-item.focus(); } else { beside-item.focus(); }
+        } else if beside-item.has-focus {
+            if !back { folder-item.focus(); } else if root.has-right { right-item.focus(); }
             else if root.has-left { left-item.focus(); } else { activate.focus(); }
         } else if terminal-item.has-focus {
             if back { folder-item.focus(); } else { close-item.focus(); }
         } else if activate.has-focus {
             if back { close-item.focus(); } else if root.has-left { left-item.focus(); }
-            else if root.has-right { right-item.focus(); } else { folder-item.focus(); }
+            else if root.has-right { right-item.focus(); } else { beside-item.focus(); }
         } else if left-item.has-focus {
-            if back { activate.focus(); } else if root.has-right { right-item.focus(); } else { folder-item.focus(); }
+            if back { activate.focus(); } else if root.has-right { right-item.focus(); } else { beside-item.focus(); }
         } else if right-item.has-focus {
-            if !back { folder-item.focus(); } else if root.has-left { left-item.focus(); } else { activate.focus(); }
+            if !back { beside-item.focus(); } else if root.has-left { left-item.focus(); } else { activate.focus(); }
         } else if !back { activate.focus(); } else { terminal-item.focus(); }
     }
-    width: 252px; height: 268px; border-radius: 16px;
-    background: Theme.paper; border-width: 1px; border-color: Theme.line;
-    drop-shadow-offset-y: 8px; drop-shadow-blur: 24px; drop-shadow-color: #11102a33;
+    width: 296px; height: 334px; border-radius: Theme.radius-panel;
+    background: Theme.popup; border-width: 1px; border-color: Theme.line;
+    drop-shadow-offset-y: 8px; drop-shadow-blur: 24px; drop-shadow-color: Theme.shade;
     VerticalLayout {
         padding: 9px; spacing: 2px;
         Text { height: 30px; text: "   " + root.title; overflow: elide; min-width: 0px;
             color: Theme.secondary; font-size: 13px; font-weight: 600; vertical-alignment: center; }
         activate := MenuItem {
-            label: "Перейти к вкладке"; icon: @image-url("icons/file.svg");
+            label: "Перейти к вкладке"; kind: root.kind; icon: @image-url("icons/file.svg");
             activate => { root.choose(0); }
         }
         left-item := MenuItem {
@@ -233,6 +256,10 @@ export component TabMenu inherits Rectangle {
         right-item := MenuItem {
             label: "Переместить вправо"; icon: @image-url("icons/right.svg"); enabled: root.has-right;
             activate => { root.choose(1); }
+        }
+        beside-item := MenuItem {
+            label: root.single ? "Открыть рядом…" : "Показать рядом"; icon: @image-url("icons/split-columns.svg");
+            activate => { root.choose(3); }
         }
         Rectangle { height: 1px; background: Theme.line; }
         folder-item := MenuItem {

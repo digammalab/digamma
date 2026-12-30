@@ -154,6 +154,27 @@ fn note_appearance(doc: &mut Document, rgb: [u8; 3], frame: Frame) -> Object {
     }
     Object::Reference(doc.add_object(Stream::new(fields, paint.into_bytes())))
 }
+fn page_dict(doc: &Document, id: lopdf::ObjectId) -> Result<&Dictionary> {
+    doc.get_dictionary(id)
+        .map_err(|_| Error::new("invalid_page_reference"))
+}
+
+fn page_dict_mut(doc: &mut Document, id: lopdf::ObjectId) -> Result<&mut Dictionary> {
+    doc.get_dictionary_mut(id)
+        .map_err(|_| Error::new("invalid_page_reference"))
+}
+
+// An unmarked page may omit Annots. Only a missing selection is stale:
+// keep the PDF diagnostics for malformed arrays and dangling references.
+fn page_annots(doc: &Document, id: lopdf::ObjectId) -> Result<(&Object, &[Object])> {
+    let original = page_dict(doc, id)?
+        .get(b"Annots")
+        .map_err(|_| Error::new("annotation_stale_selection"))?;
+    let annots = pdf::array(pdf::resolve(doc, original)?)?;
+    require(annots.len() <= 4096, "annotation_stale_selection")?;
+    Ok((original, annots))
+}
+
 fn reply_bounds(
     doc: &Document,
     page: lopdf::ObjectId,
@@ -216,9 +237,7 @@ fn reply_bounds(
     let mut remaining = 8192usize - 1; // Reserve a slot for the new reply.
     for other in pdf::pages(doc)? {
         checkpoint(cancel)?;
-        let p = doc
-            .get_dictionary(other)
-            .map_err(|_| Error::new("invalid_page_reference"))?;
+        let p = page_dict(doc, other)?;
         if let Some(array) = pdf::opt(doc, p, b"Annots")? {
             let notes = pdf::array(array)?;
             require(
@@ -308,12 +327,7 @@ pub(crate) fn rewrite(source: &[u8], mark: &Mark, cancel: &AtomicBool) -> Result
     let mut doc = before.clone();
     let (id, frame) = audit::annotation_page(&doc, mark.page)?;
     let (w, h) = frame.size();
-    let old = doc
-        .get_dictionary(id)
-        .map_err(|_| Error::new("invalid_page_reference"))?
-        .get(b"Annots")
-        .ok()
-        .cloned();
+    let old = page_dict(&doc, id)?.get(b"Annots").ok().cloned();
     let mut annots = old
         .as_ref()
         .map(|v| {
@@ -407,9 +421,7 @@ pub(crate) fn rewrite(source: &[u8], mark: &Mark, cancel: &AtomicBool) -> Result
     }
     let added = doc.add_object(dict.clone());
     annots.push(Object::Reference(added));
-    doc.get_dictionary_mut(id)
-        .map_err(|_| Error::new("invalid_page_reference"))?
-        .set("Annots", annots.clone());
+    page_dict_mut(&mut doc, id)?.set("Annots", annots.clone());
     let mut output = Vec::new();
     doc.save_to(&mut output)
         .map_err(|e| Error::detail("annotation_encode", e))?;
@@ -441,13 +453,7 @@ pub(crate) fn rewrite(source: &[u8], mark: &Mark, cancel: &AtomicBool) -> Result
         )?;
         require(wanted == actual, "annotation_output_mismatch")?;
     }
-    let actual = pdf::array(pdf::get(
-        &after,
-        after
-            .get_dictionary(id)
-            .map_err(|_| Error::new("invalid_page_reference"))?,
-        b"Annots",
-    )?)?;
+    let actual = pdf::array(pdf::get(&after, page_dict(&after, id)?, b"Annots")?)?;
     require(actual == annots, "annotation_output_mismatch")?;
     if let Some(target) = &mark.reply_to {
         use crate::replies::{Index, Relation};
@@ -463,9 +469,7 @@ pub(crate) fn rewrite(source: &[u8], mark: &Mark, cancel: &AtomicBool) -> Result
     }
     // Remove only the proven addition, then compare the entire original graph
     // including page streams, existing annotations, metadata and catalog.
-    let page = after
-        .get_dictionary_mut(id)
-        .map_err(|_| Error::new("invalid_page_reference"))?;
+    let page = page_dict_mut(&mut after, id)?;
     if let Some(old) = old {
         page.set("Annots", old);
     } else {
@@ -518,6 +522,106 @@ fn array_numbers(doc: &Document, d: &Dictionary, key: &[u8], max: usize) -> Resu
         .map(|v| pdf::resolve(doc, v).and_then(pdf::number).map(|n| n as f32))
         .collect()
 }
+fn fingerprint(annotation: &Object, d: &Dictionary) -> [u8; 32] {
+    crate::digest(format!("{annotation:?}:{d:?}").as_bytes())
+}
+
+#[derive(Debug)]
+struct Popup {
+    id: lopdf::ObjectId,
+    index: usize,
+    dict: Dictionary,
+}
+
+// Accept only a reciprocal, page-local pair of ordinary indirect objects.
+// The popup is a distinct annotation, possibly *before* its parent.
+fn paired_popup(
+    doc: &Document,
+    selected: &Object,
+    d: &Dictionary,
+    page: u32,
+    cancel: &AtomicBool,
+) -> Result<Option<Popup>> {
+    const LINK: &str = "annotation_linked_unsupported";
+    let Ok(value) = d.get(b"Popup") else {
+        return Ok(None);
+    };
+    let parent = selected.as_reference().map_err(|_| Error::new(LINK))?;
+    let id = value.as_reference().map_err(|_| Error::new(LINK))?;
+    let Some(Object::Dictionary(popup)) = doc.objects.get(&id) else {
+        return Err(Error::new(LINK));
+    };
+    require(
+        matches!(doc.objects.get(&parent), Some(Object::Dictionary(_)))
+            && pdf::is_name(popup.get(b"Subtype").ok(), b"Popup")
+            && popup.get(b"Parent").ok() == Some(selected)
+            && ![
+                b"Popup".as_slice(),
+                b"IRT",
+                b"RT",
+                b"StructParent",
+                b"OC",
+                b"A",
+                b"AA",
+                b"RC",
+                b"Contents",
+            ]
+            .iter()
+            .any(|k| popup.has(k)),
+        LINK,
+    )?;
+    let flags = pdf::opt(doc, popup, b"F")?
+        .map(|v| pdf::integer(v, 1023))
+        .transpose()?
+        .unwrap_or(0);
+    require(flags & (64 | 128 | 512) == 0, "annotation_locked")?;
+    let pages = pdf::pages(doc)?;
+    let page = *pages
+        .get(page.wrapping_sub(1) as usize)
+        .ok_or_else(|| Error::new(LINK))?;
+    for dict in [d, popup] {
+        require(
+            !dict.has(b"P") || dict.get(b"P").ok() == Some(&Object::Reference(page)),
+            LINK,
+        )?;
+    }
+    let mut found = None;
+    let mut seen_parent = false;
+    let mut remaining = integrity::MAX_VALUES;
+    for other in pages {
+        checkpoint(cancel)?;
+        let Some(array) = pdf::opt(doc, page_dict(doc, other)?, b"Annots")? else {
+            continue;
+        };
+        let rows = pdf::array(array)?;
+        require(rows.len() <= remaining, LINK)?;
+        remaining -= rows.len();
+        for (index, row) in rows.iter().enumerate() {
+            let target = doc.dereference(row).map_err(|_| Error::new(LINK))?.0;
+            if target == Some(parent) {
+                require(!seen_parent && other == page && row == selected, LINK)?;
+                seen_parent = true;
+            } else if target == Some(id) {
+                require(found.is_none() && other == page && row == value, LINK)?;
+                found = Some(index);
+            }
+        }
+    }
+    require(seen_parent, LINK)?;
+    Ok(Some(Popup {
+        id,
+        index: found.ok_or_else(|| Error::new(LINK))?,
+        dict: popup.clone(),
+    }))
+}
+
+fn selection_fingerprint(annotation: &Object, d: &Dictionary, popup: &Option<Popup>) -> [u8; 32] {
+    match popup {
+        None => fingerprint(annotation, d),
+        Some(popup) => crate::digest(format!("{annotation:?}:{d:?}:{popup:?}").as_bytes()),
+    }
+}
+
 pub(crate) fn entry(
     source: &[u8],
     key: crate::session::Key,
@@ -528,17 +632,11 @@ pub(crate) fn entry(
     checkpoint(cancel)?;
     let doc = pdf::load(source)?;
     let (id, frame) = audit::annotation_page(&doc, page)?;
-    let annots = pdf::array(pdf::get(
-        &doc,
-        doc.get_dictionary(id)
-            .map_err(|_| Error::new("invalid_page_reference"))?,
-        b"Annots",
-    )?)?;
-    require(
-        annots.len() <= 4096 && index < annots.len(),
-        "annotation_stale_selection",
-    )?;
-    let d = pdf::dict(&doc, &annots[index])?;
+    let (_, annots) = page_annots(&doc, id)?;
+    let selected = annots
+        .get(index)
+        .ok_or_else(|| Error::new("annotation_stale_selection"))?;
+    let d = pdf::dict(&doc, selected)?;
     let kind = match d
         .get(b"Subtype")
         .and_then(Object::as_name)
@@ -557,18 +655,27 @@ pub(crate) fn entry(
     let highlight = matches!(kind, Kind::Underline | Kind::StrikeOut)
         || pdf::is_name(d.get(b"Subtype").ok(), b"Highlight");
     for k in [
-        b"Popup".as_slice(),
-        b"IRT",
+        b"IRT".as_slice(),
+        b"RT",
         b"Parent",
         b"StructParent",
         b"OC",
-        b"RC",
         b"AS",
         b"A",
         b"AA",
     ] {
         require(!d.has(k), "annotation_linked_unsupported")?;
     }
+    if d.has(b"RC") || d.has(b"Popup") {
+        require(kind == Kind::Standard, "annotation_linked_unsupported")?;
+    }
+    if let Some(rc) = pdf::opt(&doc, d, b"RC")? {
+        require(
+            matches!(rc, Object::String(..) | Object::Stream(_)),
+            "annotation_linked_unsupported",
+        )?;
+    }
+    let popup = paired_popup(&doc, selected, d, page, cancel)?;
     let flags = pdf::opt(&doc, d, b"F")?
         .map(|v| pdf::integer(v, 1023))
         .transpose()?
@@ -632,13 +739,12 @@ pub(crate) fn entry(
                 .all(|n| (0.0..=1.0).contains(n))
                 .then(|| [c[0], c[1], c[2]].map(|n| (n * 255.0).round() as u8))
         });
-    let fingerprint = crate::digest(format!("{:?}:{d:?}", annots[index]).as_bytes());
     Ok(Entry {
         token: Token {
             key,
             page,
             index,
-            fingerprint,
+            fingerprint: selection_fingerprint(selected, d, &popup),
         },
         mark: Mark {
             style: Style {
@@ -705,6 +811,31 @@ fn normal_appearance(doc: &Document, d: &Dictionary) -> Result<bool> {
     }
     Ok(true)
 }
+fn edit_annots(doc: &Document, id: lopdf::ObjectId) -> Result<(Object, Vec<Object>)> {
+    let (original, annots) = page_annots(doc, id)?;
+    Ok((original.clone(), annots.to_vec()))
+}
+
+// Check the actual slot in the freshly loaded array before detaching it.
+fn selected_for_edit(
+    doc: &Document,
+    annots: &[Object],
+    token: Token,
+    cancel: &AtomicBool,
+) -> Result<Option<Popup>> {
+    let selected = annots
+        .get(token.index)
+        .ok_or_else(|| Error::new("annotation_stale_selection"))?;
+    let d = pdf::dict(doc, selected)?;
+    let popup = paired_popup(doc, selected, d, token.page, cancel)?;
+    require(
+        selection_fingerprint(selected, d, &popup) == token.fingerprint,
+        "annotation_stale_selection",
+    )?;
+    require_unlinked(doc, selected, popup.as_ref().map(|p| p.id), cancel)?;
+    Ok(popup)
+}
+
 pub(crate) fn update(source: &[u8], change: &Change, cancel: &AtomicBool) -> Result<Vec<u8>> {
     let token = change.token;
     let e = entry(source, token.key, token.page, token.index, cancel)?;
@@ -734,23 +865,17 @@ pub(crate) fn update(source: &[u8], change: &Change, cancel: &AtomicBool) -> Res
     let before = pdf::load(source)?;
     let mut doc = before.clone();
     let (id, frame) = audit::annotation_page(&doc, token.page)?;
-    let original = doc
-        .get_dictionary(id)
-        .map_err(|_| Error::new("invalid_page_reference"))?
-        .get(b"Annots")
-        .map_err(|_| Error::new("annotation_stale_selection"))?
-        .clone();
-    let mut annots = pdf::array(pdf::resolve(&doc, &original)?)?.to_vec();
+    let (original, mut annots) = edit_annots(&doc, id)?;
+    let popup = selected_for_edit(&doc, &annots, token, cancel)?;
     let mut d = pdf::dict(&doc, &annots[token.index])?.clone();
     if change.author != e.mark.author {
         d.set("T", text(&change.author));
     }
     if change.contents != e.mark.contents {
         d.set("Contents", text(&change.contents));
+        d.remove(b"RC");
     }
     let mut bounds = e.bounds;
-    // Replacing a parent dictionary also detaches existing replies.
-    require_unlinked(&doc, &annots[token.index], cancel)?;
     if moving {
         let has_appearance =
             normal_appearance(&doc, &d).map_err(|_| Error::new("annotation_geometry"))?;
@@ -841,11 +966,17 @@ pub(crate) fn update(source: &[u8], change: &Change, cancel: &AtomicBool) -> Res
         };
         d.set("AP", dictionary! {"N"=>ap});
     }
-    let new_id = doc.add_object(d.clone());
+    let new_id = doc.new_object_id();
+    let paired = popup.map(|mut popup| {
+        popup.dict.set("Parent", new_id);
+        let id = doc.add_object(popup.dict.clone());
+        d.set("Popup", id);
+        annots[popup.index] = Object::Reference(id);
+        (id, popup.dict)
+    });
+    doc.objects.insert(new_id, Object::Dictionary(d.clone()));
     annots[token.index] = Object::Reference(new_id);
-    doc.get_dictionary_mut(id)
-        .map_err(|_| Error::new("invalid_page_reference"))?
-        .set("Annots", annots.clone());
+    page_dict_mut(&mut doc, id)?.set("Annots", annots.clone());
     let mut output = Vec::new();
     doc.save_to(&mut output)
         .map_err(|e| Error::detail("annotation_encode", e))?;
@@ -859,6 +990,12 @@ pub(crate) fn update(source: &[u8], change: &Change, cancel: &AtomicBool) -> Res
         after.get_dictionary(new_id).ok() == Some(&d),
         "annotation_output_mismatch",
     )?;
+    if let Some((id, child)) = paired {
+        require(
+            after.get_dictionary(id).ok() == Some(&child),
+            "annotation_output_mismatch",
+        )?;
+    }
     if color_changed {
         let ap = pdf::dict(&doc, pdf::get(&doc, &d, b"AP")?)?
             .get(b"N")
@@ -869,34 +1006,45 @@ pub(crate) fn update(source: &[u8], change: &Change, cancel: &AtomicBool) -> Res
             "annotation_output_mismatch",
         )?;
     }
+    verify_edit(&before, &mut after, id, &annots, original, cancel)?;
+    Ok(output)
+}
+
+fn verify_edit(
+    before: &Document,
+    after: &mut Document,
+    id: lopdf::ObjectId,
+    annots: &[Object],
+    original: Object,
+    cancel: &AtomicBool,
+) -> Result<()> {
     require(
-        pdf::array(pdf::get(
-            &after,
-            after.get_dictionary(id).unwrap(),
-            b"Annots",
-        )?)? == annots,
+        pdf::array(pdf::get(after, page_dict(after, id)?, b"Annots")?)? == annots,
         "annotation_output_mismatch",
     )?;
     // Restore only the selected page's Annots reference. The old object and
     // shared appearances remain intact, preserving every other graph edge.
-    after
-        .get_dictionary_mut(id)
-        .unwrap()
-        .set("Annots", original);
+    page_dict_mut(after, id)?.set("Annots", original);
     require(
-        integrity::snapshot(&before, 0, cancel)? == integrity::snapshot(&after, 0, cancel)?,
+        integrity::snapshot(before, 0, cancel)? == integrity::snapshot(after, 0, cancel)?,
         "annotation_original_changed",
     )?;
-    integrity::all_resources_unchanged(&before, &after, cancel)?;
-    Ok(output)
+    integrity::all_resources_unchanged(before, after, cancel)
 }
 
 // Reverse links can live on another page or in a nested direct dictionary.
 // Inspect raw objects once, without following references or decoding streams.
+#[derive(Clone, Copy)]
+struct ReverseLinks {
+    parent: lopdf::ObjectId,
+    popup: Option<lopdf::ObjectId>,
+    owner: lopdf::ObjectId,
+}
+
 fn unlinked(
     doc: &Document,
     value: &Object,
-    target: lopdf::ObjectId,
+    target: ReverseLinks,
     depth: usize,
     visits: &mut usize,
     cancel: &AtomicBool,
@@ -917,10 +1065,25 @@ fn unlinked(
     if let Some(d) = dict {
         for (k, v) in d {
             if [b"Popup".as_slice(), b"IRT", b"Parent", b"Obj"].contains(&k.as_slice()) {
+                // Only the two exact, already validated edges are permitted.
+                if depth == 0
+                    && let Some(popup) = target.popup
+                    && ((target.owner == popup
+                        && k.as_slice() == b"Parent"
+                        && v == &Object::Reference(target.parent))
+                        || (target.owner == target.parent
+                            && k.as_slice() == b"Popup"
+                            && v == &Object::Reference(popup)))
+                {
+                    continue;
+                }
                 let mut value = v;
                 let mut depth = 0;
                 while let Object::Reference(id) = value {
-                    require(*id != target, "annotation_linked_unsupported")?;
+                    require(
+                        *id != target.parent && Some(*id) != target.popup,
+                        "annotation_linked_unsupported",
+                    )?;
                     depth += 1;
                     if depth > integrity::MAX_DIRECT_DEPTH {
                         return Err(integrity::exceeded(
@@ -943,39 +1106,58 @@ fn unlinked(
     }
     Ok(())
 }
-fn require_unlinked(doc: &Document, annotation: &Object, cancel: &AtomicBool) -> Result<()> {
+fn require_unlinked(
+    doc: &Document,
+    annotation: &Object,
+    popup: Option<lopdf::ObjectId>,
+    cancel: &AtomicBool,
+) -> Result<()> {
     let target = doc
         .dereference(annotation)
         .map_err(|_| Error::new("invalid_object_reference"))?
         .0;
-    if let Some(target) = target {
+    if let Some(parent) = target {
         let mut visits = 0;
-        for value in doc.objects.values() {
-            unlinked(doc, value, target, 0, &mut visits, cancel)?;
+        for (&owner, value) in &doc.objects {
+            unlinked(
+                doc,
+                value,
+                ReverseLinks {
+                    parent,
+                    popup,
+                    owner,
+                },
+                0,
+                &mut visits,
+                cancel,
+            )?;
         }
     }
     Ok(())
 }
-pub(crate) fn remove(source: &[u8], token: Token, cancel: &AtomicBool) -> Result<Vec<u8>> {
+pub(crate) fn remove_counted(
+    source: &[u8],
+    token: Token,
+    cancel: &AtomicBool,
+) -> Result<(Vec<u8>, usize)> {
     let e = entry(source, token.key, token.page, token.index, cancel)?;
     require(e.token == token, "annotation_stale_selection")?;
     let before = pdf::load(source)?;
     let mut doc = before.clone();
     let (id, _) = audit::annotation_page(&doc, token.page)?;
-    let original = doc
-        .get_dictionary(id)
-        .map_err(|_| Error::new("invalid_page_reference"))?
-        .get(b"Annots")
-        .map_err(|_| Error::new("annotation_stale_selection"))?
-        .clone();
-    let mut annots = pdf::array(pdf::resolve(&doc, &original)?)?.to_vec();
-    require_unlinked(&doc, &annots[token.index], cancel)?;
-    // Detach only this occurrence. Keep old objects and shared Annots arrays
-    // intact: another page may still reference the same annotation or AP.
-    annots.remove(token.index);
-    doc.get_dictionary_mut(id)
-        .unwrap()
-        .set("Annots", annots.clone());
+    let (original, mut annots) = edit_annots(&doc, id)?;
+    let popup = selected_for_edit(&doc, &annots, token, cancel)?;
+    // Keep old objects intact for integrity comparison. Detach the validated
+    // pair from this page in descending order so neighbouring slots survive.
+    let removed = if let Some(popup) = popup {
+        annots.remove(token.index.max(popup.index));
+        annots.remove(token.index.min(popup.index));
+        2
+    } else {
+        annots.remove(token.index);
+        1
+    };
+    page_dict_mut(&mut doc, id)?.set("Annots", annots.clone());
     let mut output = Vec::new();
     doc.save_to(&mut output)
         .map_err(|e| Error::detail("annotation_encode", e))?;
@@ -985,22 +1167,6 @@ pub(crate) fn remove(source: &[u8], token: Token, cancel: &AtomicBool) -> Result
     )?;
     checkpoint(cancel)?;
     let mut after = pdf::load(&output)?;
-    require(
-        pdf::array(pdf::get(
-            &after,
-            after.get_dictionary(id).unwrap(),
-            b"Annots",
-        )?)? == annots,
-        "annotation_output_mismatch",
-    )?;
-    after
-        .get_dictionary_mut(id)
-        .unwrap()
-        .set("Annots", original);
-    require(
-        integrity::snapshot(&before, 0, cancel)? == integrity::snapshot(&after, 0, cancel)?,
-        "annotation_original_changed",
-    )?;
-    integrity::all_resources_unchanged(&before, &after, cancel)?;
-    Ok(output)
+    verify_edit(&before, &mut after, id, &annots, original, cancel)?;
+    Ok((output, removed))
 }

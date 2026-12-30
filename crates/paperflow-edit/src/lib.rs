@@ -17,14 +17,14 @@ pub mod paragraph;
 mod pdf;
 mod position;
 pub mod replies;
-// One reviewed Win32 boundary: rename an owned, locked temporary handle without
-// replacing an existing entry. All policy/native/session code remains safe Rust.
+// Win32 publication boundary for no-clobber copies and checked library updates.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod publish_windows;
 mod save;
 pub mod session;
 mod system_fonts;
+pub use system_fonts::{PrintGlyph, embed_print_font};
 mod targeted;
 mod type1;
 
@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub fn snapshot_budget() -> usize {
     static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *BUDGET.get_or_init(|| {
-        let ram = physical_memory().unwrap_or(1024 * 1024 * 1024);
+        let ram = memory().map_or(1024 * 1024 * 1024, |(total, _)| total);
         (ram / 2).min((isize::MAX / 4) as u64) as usize
     })
 }
@@ -45,29 +45,44 @@ pub fn pdf_buffer_budget() -> usize {
     snapshot_budget() / 2
 }
 
+/// Admission check only. While converting a Vec to an Arc or preparing a
+/// replacement we may need two full buffers concurrently. A later pressure
+/// spike must not lower the size limit for exporting an existing revision.
+pub fn snapshot_fits_available_memory(bytes: usize) -> bool {
+    bytes <= pdf_buffer_budget()
+        && memory().is_none_or(|(_, available)| bytes as u64 <= available / 2)
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn physical_memory() -> Option<u64> {
+fn memory() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut info = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
     // SAFETY: the initialized structure is writable for the entire synchronous call.
-    (unsafe { GlobalMemoryStatusEx(&mut info) } != 0).then_some(info.ullTotalPhys)
+    (unsafe { GlobalMemoryStatusEx(&mut info) } != 0).then_some((
+        info.ullTotalPhys,
+        info.ullAvailPhys
+            .min(info.ullAvailPageFile)
+            .min(info.ullAvailVirtual),
+    ))
 }
 
 #[cfg(not(windows))]
-fn physical_memory() -> Option<u64> {
-    std::fs::read_to_string("/proc/meminfo")
-        .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"))?
-        .split_whitespace()
-        .next()?
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(1024)
+fn memory() -> Option<(u64, u64)> {
+    let data = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let read = |key: &str| {
+        data.lines()
+            .find_map(|line| line.strip_prefix(key))?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1024)
+    };
+    Some((read("MemTotal:")?, read("MemAvailable:")?))
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -75,18 +90,21 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Error {
     pub code: &'static str,
     pub detail: String,
+    pub conflict: Option<Box<paragraph::Conflict>>,
 }
 impl Error {
     pub fn new(code: &'static str) -> Self {
         Self {
             code,
             detail: String::new(),
+            conflict: None,
         }
     }
     pub fn detail(code: &'static str, detail: impl ToString) -> Self {
         Self {
             code,
             detail: detail.to_string(),
+            conflict: None,
         }
     }
 }
@@ -113,10 +131,21 @@ pub(crate) fn require(condition: bool, code: &'static str) -> Result<()> {
 pub(crate) fn checkpoint(cancelled: &AtomicBool) -> Result<()> {
     require(!cancelled.load(Ordering::Acquire), "cancelled")
 }
+/// Input admission only. Each font must still prove its encoding, glyphs
+/// and metrics before any text can be written to a PDF.
 pub fn supported_text(text: &str) -> bool {
-    !text.trim().is_empty()
-        && text.len() <= 1024
-        && text
-            .chars()
-            .all(|c| matches!(c, ' '..='~' | 'А'..='я' | 'Ё' | 'ё' | '\u{a0}' | '\u{2018}'..='\u{201e}' | '\u{2013}' | '\u{2014}' | '\u{2026}'))
+    !text.trim().is_empty() && text.len() <= 1024 && unsupported_symbol(text).is_none()
+}
+
+/// Single precomposed characters only. No shaping, invisible controls or
+/// combining marks are introduced into an existing one-glyph-per-code run.
+pub fn unsupported_symbol(text: &str) -> Option<char> {
+    text.chars().find(|&c| {
+        !(matches!(c, ' '..='~' | '\u{a0}' | '‘'..='„'
+            | '–' | '—' | '…' | '«' | '»' | '№' | '°' | '±' | '×' | '÷' | 'µ'
+            | '·' | '−' | '≤' | '≥' | '≈' | '≠' | '∞' | '∑' | '√' | '∂' | '∫'
+            | '‰' | '¹' | '²' | '³' | '⁰' | '⁴'..='⁾' | '₀'..='₎'
+            | '←'..='↔' | '⇒' | '⇔' | '∈' | '∉' | '∏' | '∝' | '∠' | '∇')
+            || (matches!(c, 'À'..='ɏ' | 'Ά'..='Ͽ' | 'Ѐ'..='ҁ' | 'Ҋ'..='ӿ') && c.is_alphabetic()))
+    })
 }

@@ -1,0 +1,28 @@
+// Rows refer to the current Markdown draft. Column IDs index the lane model.
+export struct PlanCard {
+    row: int, column: int, title: string, raw: string, link: string, done: bool,
+    start: string, end: string, time-label: string, dated: bool, overdue: bool, movable: bool,
+    day: int, days: int,
+}
+export struct PlanLane { id: int, row: int, title: string, done: int, cards: [PlanCard] }
+
+export struct PlanForm {
+    kind: int, row: int, column: int, raw: string, start: string, end: string,
+    done: bool, make-note: bool, movable: bool,
+}
+
+// Coordinates are offsets in calendar days from origin, including both ends.
+export struct PlanTick { day: int, days: int, title: string, weekday: string, weekend: bool }
+export struct PlanBand { day: int, days: int, title: string }
+export struct Timeline {
+    origin: int, days: int, day-width: float, zoom: int, can-in: bool, can-out: bool,
+    today: int, today-label: string, focus-day: int, dated-count: int, overdue-count: int,
+    period: string, bands: [PlanBand], ticks: [PlanTick],
+}
+
+export struct PlanData {
+    today: string,
+    mode: int, lanes: [PlanLane], cards: [PlanCard], timeline: Timeline, zoom: int,
+    title: string, done: int, form: PlanForm, notice: string, error: bool,
+    can-undo: bool, can-redo: bool, can-start: bool,
+}

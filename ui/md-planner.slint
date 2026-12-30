@@ -1,0 +1,325 @@
+import { Button, Tool, Divider, CommandBar, SaveState } from "controls.slint";
+import { Theme } from "theme.slint";
+import { Kanban } from "md-kanban.slint";
+import { Gantt } from "md-gantt.slint";
+import { PlanData, PlanForm, PlanLane } from "md-planner-model.slint";
+
+component Field inherits Rectangle {
+    in property <string> hint;
+    in property <string> label;
+    in-out property <string> value <=> input.text;
+    callback edited();
+    callback submit();
+    callback cancel();
+    callback cycle(bool);
+    public function activate() { input.focus(); input.select-all(); }
+    height: 36px; min-width: 48px;
+    background: Theme.paper; border-radius: 8px; border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.line;
+    if input.text == "" : Text {
+        x: 10px; width: max(0px,parent.width - 20px);
+        vertical-alignment: center; text: root.hint; font-size: 13px;
+        color: Theme.muted; overflow: elide;
+    }
+    input := TextInput {
+        x: 10px; width: max(0px,parent.width - 20px); height: parent.height;
+        single-line: true; vertical-alignment: center; font-size: 14px; color: Theme.text;
+        selection-background-color: Theme.accent; selection-foreground-color: Theme.on-accent;
+        accessible-label: root.label;
+        edited => {root.edited();}
+        key-pressed(ev) => {
+            if ev.text == Key.Return {root.submit(); return accept;}
+            if ev.text == Key.Escape {root.cancel(); return accept;}
+            if ev.text == Key.Tab || ev.text == Key.Backtab {
+                root.cycle(ev.modifiers.shift || ev.text == Key.Backtab); return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+component PlanEditor inherits Rectangle {
+    in property <PlanForm> form;
+    in property <[PlanLane]> lanes;
+    in property <string> error;
+    in property <bool> saved;
+    in property <string> today;
+    callback pick-note() -> string;
+    callback change(string,PlanForm);
+    private property <bool> task: root.form.kind == 1;
+    private property <bool> fresh: root.form.row < 0;
+    private property <int> column;
+    private property <bool> done;
+    private property <bool> create;
+    private property <bool> confirm-delete;
+    private property <bool> small: box.width < 430px;
+    init => {
+        root.column = root.form.column;
+        root.done = root.form.done;
+        root.create = root.form.make-note;
+        title.value = root.form.raw;
+        start.value = root.form.start;
+        due.value = root.form.end;
+        title.activate();
+    }
+    function send(cmd:string) {
+        if root.confirm-delete && cmd == "submit" { return; }
+        root.confirm-delete = false;
+        root.change(cmd, {kind:root.form.kind,row:root.form.row,column:root.column,raw:title.value,
+            start:start.value,end:due.value,done:root.done,movable:root.form.movable,make-note:root.create});
+    }
+    function move(step:int) {
+        root.column = mod(root.column + step + root.lanes.length,max(1,root.lanes.length));
+        root.send("draft");
+    }
+    background: Theme.overlay;
+    TouchArea { scroll-event(e) => {return accept;} }
+    box := Rectangle {
+        width: min(516px,max(0px,parent.width - 18px)); height: root.task ? 340px : 185px;
+        x: (parent.width - self.width)/2; y: max(1px,(parent.height - self.height)/2);
+        background: Theme.popup; border-width: 1px; border-color: Theme.line;
+        border-radius: 16px; drop-shadow-color: Theme.shade; drop-shadow-blur: 24px; drop-shadow-offset-y: 8px;
+        TouchArea { }
+        content := Rectangle {
+            x: 17px; width: max(0px,parent.width - 34px);
+            HorizontalLayout {
+                y: 10px; height: 32px; spacing: 4px; cross-axis-alignment: center;
+                Text {
+                    horizontal-stretch: 1; min-width: 0px; overflow: elide; font-size: 17px;
+                    font-weight: 650; color: Theme.title;
+                    text: root.task ? (root.fresh ? "Новая задача" : "Карточка задачи") : root.fresh ? "Новая колонка" : "Название колонки";
+                }
+                if root.task : Tool {
+                    active: root.done; text: root.small ? "" : "Выполнено";
+                    icon: root.done ? @image-url("icons/md-task.svg") : @image-url("icons/mark-square.svg");
+                    accessible-label: root.done ? "Возобновить задачу" : "Завершить задачу";
+                    clicked => {root.done = !root.done;root.send("draft");}
+                }
+                Tool { icon: @image-url("icons/close.svg"); accessible-label: "Закрыть (Esc)"; clicked => {root.send("cancel");} }
+            }
+            title := Field {
+                y: 52px; width: parent.width; label: root.task ? "Задача" : "Колонка";
+                hint: root.task ? "Текст задачи или [[Заметка]]" : "Название колонки";
+                edited => {root.send("draft");}
+                submit => {root.send("submit");} cancel => {root.send("cancel");}
+                cycle(back) => {if root.task {if back {due.activate();} else {start.activate();}}}
+            }
+            if root.task : HorizontalLayout {
+                y: 94px; height: 32px; spacing: 5px; cross-axis-alignment: center;
+                Tool {
+                    enabled: root.saved; icon: @image-url("icons/md-board-link.svg"); text: root.small ? "" : "Связать";
+                    accessible-label: "Выбрать существующую заметку";
+                    clicked => {
+                        let path = root.pick-note();
+                        if path != "" {
+                            title.value = title.value == "" ? path : title.value + " " + path;
+                            root.create = false; root.send("draft"); title.activate();
+                        }
+                    }
+                }
+                Tool {
+                    enabled: root.saved; active: root.create; text: root.small ? "Новый .md" : "Создать заметку";
+                    icon: @image-url("icons/md-note.svg");
+                    clicked => {root.create = !root.create;root.send("draft");}
+                }
+                Rectangle {horizontal-stretch: 1;}
+                if !root.fresh : Tool {
+                    text: root.small ? "" : "В тексте"; icon: @image-url("icons/md-lines.svg");
+                    accessible-label: "Перейти к задаче в тексте";
+                    clicked => {root.send("jump");}
+                }
+            }
+            if root.task : HorizontalLayout {
+                y: 135px; height: 34px; spacing: 6px; cross-axis-alignment: center;
+                if !root.small : Text {text: "Колонка"; color: Theme.secondary; font-size: 13px;}
+                Tool {
+                    icon: @image-url("icons/left.svg"); enabled: root.form.movable && root.lanes.length > 1;
+                    accessible-label: "Предыдущая колонка"; clicked => {root.move(-1);}
+                }
+                Rectangle {
+                    background: Theme.row; border-radius: 8px; horizontal-stretch: 1;
+                    Text {
+                        x: 6px; width: max(0px,parent.width - 12px); overflow: elide;
+                        text: root.column >= 0 && root.column < root.lanes.length ? root.lanes[root.column].title : "";
+                        color: Theme.title; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center;
+                    }
+                }
+                Tool {
+                    icon: @image-url("icons/right.svg"); enabled: root.form.movable && root.lanes.length > 1;
+                    accessible-label: "Следующая колонка"; clicked => {root.move(1);}
+                }
+            }
+            dates := Rectangle {
+                visible: root.task; x: 0px; y: 180px; height: 62px; width: parent.width;
+                Text { x: 0px; y: 0px; text: "Начало"; color: Theme.secondary; font-size: 12px; height: 18px; width: start.width; }
+                Text { x: due.x; y: 0px; text: "Срок"; color: Theme.secondary; font-size: 12px; width: due.width; height: 18px; }
+                if !root.small : Tool {
+                    x: start.width - self.width; y: -4px; width: 76px; height: 24px; text: "Сегодня"; label-size: 12px;
+                    clicked => {start.value = root.today;root.send("draft");}
+                }
+                if !root.small : Tool {
+                    x: parent.width - self.width; y: -4px; width: 76px; height: 24px; text: "Сегодня"; label-size: 12px;
+                    clicked => {due.value = root.today;root.send("draft");}
+                }
+                start := Field {
+                    x: 0px; y: 22px; width: max(0px,(parent.width - 12px)/2);
+                    label: "Дата начала"; hint: "ГГГГ-ММ-ДД";
+                    edited => {root.send("draft");}
+                    submit => {root.send("submit");} cancel => {root.send("cancel");}
+                    cycle(back) => {if back {title.activate();} else {due.activate();}}
+                }
+                due := Field {
+                    x: start.width + 12px; y: 22px; width: start.width; label: "Срок"; hint: "ГГГГ-ММ-ДД";
+                    edited => {root.send("draft");}
+                    submit => {root.send("submit");} cancel => {root.send("cancel");}
+                    cycle(back) => {if back {start.activate();} else {title.activate();}}
+                }
+            }
+            Text {
+                y: root.task ? 242px : 92px; height: 40px; width: parent.width;
+                text: root.confirm-delete ? "Удалить пункт из Markdown? Связанный файл останется на диске."
+                    : root.error != "" ? root.error : !root.task ? "Колонка хранится как заголовок Markdown."
+                    : !root.saved ? "Сохраните доску, чтобы связывать её с файлами."
+                    : root.create ? "Будет создан отдельный .md рядом с доской. Отмена правки сохранит этот файл."
+                    : "Даты необязательны. Одной даты достаточно для отметки на шкале.";
+                color: root.confirm-delete || root.error != "" ? Theme.error : root.create ? Theme.warning : Theme.secondary;
+                font-size: 12px; wrap: word-wrap; overflow: elide; vertical-alignment: center;
+            }
+            HorizontalLayout {
+                y: parent.height - 49px; height: 34px; spacing: 8px; cross-axis-alignment: center;
+                if root.task && !root.fresh && !root.confirm-delete : Button {
+                    text: "Удалить"; flat: true; danger: true;
+                    clicked => {root.confirm-delete = true;}
+                }
+                Rectangle {horizontal-stretch: 1;}
+                Button {
+                    flat: true; text: root.confirm-delete ? "Вернуться" : "Отмена";
+                    clicked => {if root.confirm-delete {root.confirm-delete = false;} else {root.send("cancel");}}
+                }
+                if root.confirm-delete : Button {
+                    danger: true; text: "Удалить карточку"; clicked => {root.send("remove");}
+                }
+                if !root.confirm-delete : Button {
+                    primary: true; enabled: title.value != "";
+                    text: root.create ? "Создать .md" : root.fresh ? "Добавить" : "Применить";
+                    clicked => {root.send("submit");}
+                }
+            }
+        }
+    }
+}
+
+export component Planner inherits Rectangle {
+    in property <PlanData> data;
+    in property <bool> saved;
+    in property <bool> dirty;
+    callback plan(string,int,int,int,PlanForm);
+    callback pick-note() -> string;
+    callback save();
+    callback link(string);
+    function run(cmd:string,r:int,c:int,p:int) {root.plan(cmd,r,c,p,root.data.form);}
+    private property <bool> small: root.width < 810px;
+    private property <bool> mini: root.width < 550px;
+    background: Theme.canvas; clip: true;
+    VerticalLayout {
+        CommandBar {
+            HorizontalLayout {
+                padding-left: 7px; padding-right: 7px; spacing: root.small ? 3px : 6px; cross-axis-alignment: center;
+                Tool {
+                    bar-item: root.width >= 880px;
+                    icon: @image-url("icons/menu-source.svg"); text: root.small ? "" : "Текст";
+                    accessible-label: "Открыть текст Markdown (Ctrl+Shift+1)";
+                    clicked => {root.run("view",0,0,0);}
+                }
+                Tool {
+                    bar-item: root.width >= 880px;
+                    text: root.mini ? "" : "Доска"; icon: @image-url("icons/md-kanban.svg"); active: root.data.mode == 1;
+                    accessible-label: "Канбан-доска (Ctrl+Shift+2)"; clicked => {root.run("view",1,0,0);}
+                }
+                Tool {
+                    bar-item: root.width >= 880px;
+                    text: root.mini ? "" : "Гант"; icon: @image-url("icons/md-timeline.svg"); active: root.data.mode == 2;
+                    accessible-label: "Диаграмма Ганта (Ctrl+Shift+3)"; clicked => {root.run("view",2,0,0);}
+                }
+                if !root.small : Divider {}
+                Text {
+                    horizontal-stretch: 1; min-width: 0px; color: Theme.title; font-size: 14px; font-weight: 650;
+                    overflow: elide; text: root.data.title;
+                }
+                if !root.mini : Tool {
+                    bar-item: root.width >= 880px;
+                    icon: @image-url("icons/undo.svg"); accessible-label: "Отменить (Ctrl+Z)"; enabled: root.data.can-undo;
+                    clicked => {root.run("undo",0,0,0);}
+                }
+                if !root.mini : Tool {
+                    bar-item: root.width >= 880px;
+                    icon: @image-url("icons/redo.svg"); accessible-label: "Повторить (Ctrl+Y)"; enabled: root.data.can-redo;
+                    clicked => {root.run("redo",0,0,0);}
+                }
+                Tool {
+                    bar-item: root.width >= 880px;
+                    text: root.small ? "" : "Сохранить"; icon: @image-url("icons/save.svg"); active: root.dirty;
+                    enabled: root.dirty || !root.saved; accessible-label: "Сохранить Markdown (Ctrl+S)";
+                    clicked => {root.save();}
+                }
+                Button {
+                    bar-item: root.width >= 880px;
+                    icon: @image-url("icons/plus.svg"); primary: true; text: root.mini ? "" : "Задача";
+                    accessible-label: "Добавить задачу"; clicked => {root.run("add",-1,0,0);}
+                }
+            }
+        }
+        if root.data.can-start : Rectangle {
+            height: 44px;
+            HorizontalLayout {
+                padding-left: 16px; padding-right: 16px; spacing: 8px; cross-axis-alignment: center;
+                Text {
+                    text: "Создайте первую задачу или начните с колонок «В планах», «В работе» и «Готово».";
+                    horizontal-stretch: 1; min-width: 0px; overflow: elide; color: Theme.secondary; font-size: 13px;
+                }
+                Button {text: "Три колонки"; active: true; clicked => {root.run("template",0,0,0);}}
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1; clip: true;
+            if root.data.mode == 1 : Kanban {
+                lanes: root.data.lanes;
+                action(cmd,r,c,p) => {root.run(cmd,r,c,p);}
+                link(s) => {root.link(s);}
+            }
+            if root.data.mode == 2 : Gantt {
+                lanes: root.data.lanes; cards: root.data.cards; timeline: root.data.timeline;
+                action(cmd,r,c,p) => {root.run(cmd,r,c,p);}
+                link(s) => {root.link(s);}
+            }
+        }
+        Rectangle {
+            height: 36px; background: Theme.panel;
+            border-radius: self.height / 2;
+            HorizontalLayout {
+                padding-left: 17px; padding-right: 17px; spacing: 12px; cross-axis-alignment: center;
+                Text {
+                    font-size: 12px; font-weight: 600; color: Theme.accent;
+                    text: root.mini ? root.data.done + " / " + root.data.cards.length : "Выполнено " + root.data.done + " из " + root.data.cards.length;
+                }
+                if !root.mini : Rectangle {
+                    height: 5px; width: root.small ? 62px : 92px; border-radius: 3px; background: Theme.line;
+                    Rectangle {x: 0px; width: parent.width * root.data.done / max(1,root.data.cards.length); background: Theme.accent; border-radius: 3px;}
+                }
+                Text {
+                    horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: center;
+                    text: root.data.notice != "" ? root.data.notice : root.data.mode == 1
+                        ? "Перетащите карточку или нажмите, чтобы изменить" : "Перетащите полосу, чтобы сдвинуть сроки";
+                    color: root.data.error ? Theme.error : Theme.secondary; font-size: 12px;
+                }
+                SaveState { unsaved: root.dirty || !root.saved; compact: root.small; }
+            }
+        }
+    }
+    if root.data.form.kind != 0 : PlanEditor {
+        form: root.data.form; lanes: root.data.lanes; saved: root.saved;
+        today: root.data.today; error: root.data.error ? root.data.notice : "";
+        pick-note => {return root.pick-note();}
+        change(cmd,form) => {root.plan(cmd,form.row,form.column,0,form);}
+    }
+}

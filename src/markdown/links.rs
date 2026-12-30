@@ -38,6 +38,27 @@ pub(super) fn file_link(link: &str) -> bool {
 }
 
 pub(super) fn resolve(base: Option<&Path>, link: &str) -> io::Result<(Option<PathBuf>, String)> {
+    let chosen = base.and_then(folder::configured);
+    resolve_in(base, link, chosen.as_deref())
+}
+
+const OUTSIDE: &str = "Заметка за пределами текущей папки. Выберите общую папку обеих заметок через «Открыть папку Markdown…».";
+
+pub(super) fn checked_note(root: &Path, path: &Path) -> io::Result<PathBuf> {
+    // Resolve directory junctions and file symlinks before opening a tab.
+    let real = path.canonicalize()?;
+    if !supported(&real) || !folder::contains(&root.canonicalize()?, &real) {
+        return Err(io::Error::other(OUTSIDE));
+    }
+    Ok(real)
+}
+
+// Indexing runs on a worker without the UI thread's folder preferences.
+pub(super) fn resolve_in(
+    base: Option<&Path>,
+    link: &str,
+    chosen: Option<&Path>,
+) -> io::Result<(Option<PathBuf>, String)> {
     let (path, heading) = link.split_once('#').unwrap_or((link, ""));
     let heading = decoded(heading.trim())?;
     let path = decoded(path.trim())?.replace('\\', "/");
@@ -49,14 +70,19 @@ pub(super) fn resolve(base: Option<&Path>, link: &str) -> io::Result<(Option<Pat
             "Поддерживаются только относительные ссылки на заметки Markdown",
         ));
     }
-    let folder = base
-        .and_then(Path::parent)
+    let (base, folder) = base
+        .and_then(|p| Some((p, p.parent()?)))
         .ok_or_else(|| io::Error::other("Сохраните заметку перед переходом к соседним файлам"))?;
+    let book = crate::is_document_path(Path::new(&path)) && !supported(Path::new(&path));
+    let root = folder::scope(base, chosen);
     let mut result = folder.to_owned();
     for piece in path.split('/') {
         match piece {
             "" | "." => {}
             ".." => {
+                if !book && result == root {
+                    return Err(io::Error::other(OUTSIDE));
+                }
                 if !result.pop() {
                     return Err(io::Error::other("Неверный путь к заметке"));
                 }
@@ -76,7 +102,28 @@ pub(super) fn resolve(base: Option<&Path>, link: &str) -> io::Result<(Option<Pat
     if !result.is_file() {
         return Err(io::Error::other(format!("Заметка не найдена · {path}")));
     }
+    if !book {
+        result = checked_note(&root, &result)?;
+    }
     Ok((Some(result), heading))
+}
+
+// A bare book name in a wiki link may refer to a source in a different folder.
+pub(super) fn note_target(n: &State, link: &str) -> io::Result<(Option<PathBuf>, String)> {
+    let (name, fragment) = link.split_once('#').unwrap_or((link, ""));
+    if crate::is_document_path(Path::new(name))
+        && !supported(Path::new(name))
+        && let Some(key) = n.paper_key()
+    {
+        let book = Path::new(&key);
+        let bare = book.file_name() == Some(std::ffi::OsStr::new(&decoded(name)?));
+        let draft_link = n.untitled()
+            && desk::citation::url(book, Some(&desk::mdtt::suggested_note(book))) == name;
+        if bare || draft_link {
+            return Ok((Some(key.into()), decoded(fragment)?));
+        }
+    }
+    resolve(n.file.path.as_deref(), link)
 }
 
 fn slug(text: &str) -> String {
@@ -105,19 +152,19 @@ pub(super) fn follow(
     }
     let (path, heading) = {
         let st = tabs.borrow();
-        let Some(n) = st.active().and_then(|s| s.markdown.as_ref()) else {
+        let Some(n) = st.shown_note().and_then(|s| s.markdown.as_ref()) else {
             return Ok(());
         };
-        resolve(n.file.path.as_deref(), link)?
+        note_target(n, link)?
     };
     if let Some(path) = path {
         if !supported(&path) {
             return desk::citation::follow(ui, tabs, visible, worker, path, &heading);
         }
-        folder::linked(ui, tabs, visible, path)?
+        super::open(ui, tabs, visible, Some(path))?
     }
     let mut st = tabs.borrow_mut();
-    let Some(n) = st.active_mut().and_then(|s| s.markdown.as_mut()) else {
+    let Some(n) = st.shown_note_mut().and_then(|s| s.markdown.as_mut()) else {
         return Ok(());
     };
     if n.render_at.is_some() {
@@ -128,6 +175,8 @@ pub(super) fn follow(
             return Err(io::Error::other(format!("Раздел не найден · {heading}")));
         };
         n.view.source = false;
+        n.leave_planner();
+        n.reveal_section(row);
         n.focus(row as i32, 0, 0);
         n.view.status = format!("§ {heading}").into();
         n.sync(ui);

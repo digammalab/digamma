@@ -1,7 +1,7 @@
 //! Export a new, self-contained book. Never rewrite a viewer-backed file.
 use crate::{
     AppWindow,
-    djvu_engine::DjvuAdapter,
+    djvu_engine::{DjvuAdapter, MEMORY, book_limit, read_book},
     document_reader::{DocumentReader, OcrPages, PageTextLayout},
     document_session::DocumentSession,
     format::DocumentFormat,
@@ -13,7 +13,7 @@ use djvu_rs::{
 };
 use std::{
     fs,
-    io::{Read, Write},
+    io::{ErrorKind, Write},
     path::Path,
     sync::{atomic::AtomicBool, mpsc},
     time::SystemTime,
@@ -30,6 +30,12 @@ const CHANGED: &str = "Файл изменился или недоступен. 
 const INVALID: &str = "Не удалось изменить структуру DjVu. Копия не создана.";
 const VERIFY: &str = "Проверка текстового слоя не пройдена. Копия не создана.";
 
+fn axis(v: f32, size: f32, extent: u32) -> (u32, u32) {
+    let start = ((v * extent as f32).round() as u32).min(extent - 1);
+    let end = (((v + size) * extent as f32).round() as u32).clamp(start + 1, extent);
+    (start, end - start)
+}
+
 fn layer(layout: &PageTextLayout, w: u32, h: u32, rotation: Rotation) -> Result<TextLayer> {
     // DjVu zones store signed 16-bit deltas in unrotated INFO coordinates.
     if w == 0 || h == 0 || w.max(h) > i16::MAX as u32 || layout.glyphs.is_empty() {
@@ -39,11 +45,6 @@ fn layer(layout: &PageTextLayout, w: u32, h: u32, rotation: Rotation) -> Result<
         Rotation::Cw90 => (h, w, Rotation::Ccw90),
         Rotation::Ccw90 => (h, w, Rotation::Cw90),
         other => (w, h, other),
-    };
-    let axis = |v: f32, size: f32, extent: u32| {
-        let start = ((v * extent as f32).round() as u32).min(extent - 1);
-        let end = (((v + size) * extent as f32).round() as u32).clamp(start + 1, extent);
-        (start, end - start)
     };
     let mut lines: Vec<TextZone> = Vec::new();
     let mut words = Vec::new();
@@ -154,6 +155,44 @@ fn rewrite(bytes: Vec<u8>, count: usize, pages: Option<&OcrPages>) -> Result<(Ve
     Ok((book.try_into_bytes().map_err(|_| INVALID)?, changed))
 }
 
+// Rounding normally moves an edge by <= 0.5 px. A subpixel word can
+// expand to one pixel, moving its far edge by up to 1.5 px. Compare both
+// snapped edges so that even a one-pixel translation fails. Only allow
+// f32 error from normalization, clipping and adding the width back.
+fn matches_axis(v: f32, len: f32, actual: f32, size: f32, extent: u16) -> bool {
+    let (start, width) = axis(v, len, extent.into());
+    let extent = f32::from(extent);
+    let tolerance = 4.0 * f32::EPSILON * extent;
+    (actual * extent - start as f32).abs() <= tolerance
+        && ((actual + size) * extent - (start + width) as f32).abs() <= tolerance
+}
+
+fn verify_layout(check: &DjvuAdapter, index: usize, original: &PageTextLayout) -> Result<()> {
+    // page_text_layout goes through ZoneGeometry::collect, including rotation
+    // and disambiguation of repeated words by their ordered UTF-8 ranges.
+    let restored = check
+        .page_text_layout(index, &AtomicBool::new(false))
+        .map_err(|_| VERIFY)?
+        .ok_or(VERIFY)?;
+    let (w, h, _) = check.display_geometry(index).ok_or(VERIFY)?;
+    if restored.text != original.text
+        || restored.glyphs.len() != original.glyphs.len()
+        || !restored
+            .glyphs
+            .iter()
+            .zip(&original.glyphs)
+            .all(|(got, want)| {
+                let (a, b) = (got.rect, want.rect);
+                got.range == want.range
+                    && matches_axis(b.x, b.width, a.x, a.width, w)
+                    && matches_axis(b.y, b.height, a.y, a.height, h)
+            })
+    {
+        return Err(VERIFY);
+    }
+    Ok(())
+}
+
 fn export(
     src: &Path,
     dest: &Path,
@@ -167,20 +206,21 @@ fn export(
     if revision(src) != Some(expected) {
         return Err(CHANGED);
     }
-    let limit = (paperflow_edit::snapshot_budget() / 4) as u64;
-    if expected.0 > limit {
-        return Err("Недостаточно памяти для создания копии DjVu.");
+    let limit = book_limit();
+    if expected.0 > limit as u64 {
+        return Err(MEMORY);
     }
-    let mut bytes = Vec::new();
-    fs::File::open(src)
-        .map_err(|_| CHANGED)?
-        .take(expected.0 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| CHANGED)?;
-    if bytes.len() as u64 != expected.0 || revision(src) != Some(expected) {
+    let bytes = read_book(src, limit).map_err(|error| match error.kind() {
+        ErrorKind::OutOfMemory => MEMORY,
+        _ => CHANGED,
+    })?;
+    if revision(src) != Some(expected) {
         return Err(CHANGED);
     }
     let (output, changed) = rewrite(bytes, count, pages)?;
+    if output.len() > limit {
+        return Err(MEMORY);
+    }
     let mut temp = tempfile::Builder::new()
         .suffix(".djvu")
         .tempfile_in(dest.parent().ok_or(INVALID)?)
@@ -190,26 +230,14 @@ fn export(
         .map_err(|_| "Не удалось записать копию DjVu.")?;
     drop(output);
     // Reopen the actual bytes via Digamma, independently of the profile cache.
-    let check = DjvuAdapter::open(temp.path()).map_err(|_| VERIFY)?;
+    let check =
+        DjvuAdapter::open(temp.path()).map_err(|e| if e == MEMORY { MEMORY } else { VERIFY })?;
     if check.page_count().map_err(|_| VERIFY)? != count {
         return Err(VERIFY);
     }
     if let Some(pages) = pages {
         for (&index, original) in pages {
-            let restored = check
-                .page_text_layout(index, &AtomicBool::new(false))
-                .map_err(|_| VERIFY)?
-                .ok_or(VERIFY)?;
-            if restored.text != original.text
-                || restored.glyphs.len() != original.glyphs.len()
-                || restored
-                    .glyphs
-                    .iter()
-                    .zip(&original.glyphs)
-                    .any(|(a, b)| a.range != b.range)
-            {
-                return Err(VERIFY);
-            }
+            verify_layout(&check, index, original)?;
         }
     } else {
         for i in 0..count {

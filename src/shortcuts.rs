@@ -18,6 +18,8 @@ pub struct Context {
     pub search_open: bool,
     pub has_selection: bool,
     pub edit_mode: bool,
+    pub pdf_history: bool,
+    pub library_pdf: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scroll {
@@ -39,6 +41,7 @@ pub enum Action {
     ClearSelection,
     CancelEdit,
     History(bool),
+    SaveLibrary,
     SaveCopy,
     Zoom(i32),
     FitWidth,
@@ -89,18 +92,22 @@ pub fn resolve(physical: &PhysicalKey, logical: &Key, m: Modifiers, c: Context) 
             KeyCode::KeyO if !m.shift => Some(A::Open),
             KeyCode::KeyW if !m.shift => Some(A::Close),
             KeyCode::KeyS
-                if (m.shift || c.edit_mode)
+                if (m.shift || c.edit_mode || c.library_pdf)
                     && c.has_document
                     && !c.author_picker
                     && !c.format_picker =>
             {
-                Some(A::SaveCopy)
+                Some(if c.library_pdf && !m.shift {
+                    A::SaveLibrary
+                } else {
+                    A::SaveCopy
+                })
             }
             KeyCode::Tab => Some(A::SwitchTab(m.shift)),
             KeyCode::KeyF if !m.shift => Some(A::Search),
             KeyCode::KeyZ
                 if !m.shift
-                    && c.edit_mode
+                    && (c.edit_mode || (c.viewer && c.pdf_history))
                     && c.has_document
                     && !c.text_input
                     && !c.author_picker
@@ -110,7 +117,7 @@ pub fn resolve(physical: &PhysicalKey, logical: &Key, m: Modifiers, c: Context) 
             }
             KeyCode::KeyY
                 if !m.shift
-                    && c.edit_mode
+                    && (c.edit_mode || (c.viewer && c.pdf_history))
                     && c.has_document
                     && !c.text_input
                     && !c.author_picker
@@ -128,8 +135,6 @@ pub fn resolve(physical: &PhysicalKey, logical: &Key, m: Modifiers, c: Context) 
                 Some(A::Zoom(-1))
             }
             KeyCode::Digit0 | KeyCode::Numpad0 if !m.shift && c.has_document => Some(A::FitWidth),
-            // Undo/Redo have no document actions in VIEW mode; let focused
-            // text controls retain their native editing behavior.
             _ => None,
         };
     }

@@ -17,6 +17,26 @@ pub struct Run {
 #[derive(Clone, Debug, Default)]
 pub struct Layout {
     pub runs: Vec<Run>,
+    // Index of the line-final run and byte position of a literal '-' or
+    // ambiguous separator. Never scan ordinary punctuation inside a line.
+    pub(super) review: Vec<(usize, usize)>,
+}
+
+// Some legacy fonts report punctuation instead of Cyrillic letters.
+// Do not guess the spelling. A literal line-final hyphen can still be
+// inspected and deleted explicitly; an unknown space needs more evidence.
+fn reviewable(text: &str, at: usize) -> bool {
+    match text.as_bytes().get(at) {
+        Some(b'-') => {
+            text[..at].ends_with(|c: char| !c.is_whitespace())
+                && text[at + 1..].starts_with(|c: char| !c.is_whitespace())
+        }
+        Some(b' ') => {
+            text[..at].ends_with(char::is_alphabetic)
+                && text[at + 1..].starts_with(char::is_lowercase)
+        }
+        _ => false,
+    }
 }
 
 impl Layout {
@@ -28,6 +48,11 @@ impl Layout {
                 return Self::default();
             };
             let text = o.text.trim();
+            let text = if b.joins.contains(&index) {
+                text.strip_suffix('-').unwrap_or(text)
+            } else {
+                text
+            };
             let rest = &b.object.text[at..];
             let start = at + rest.len() - rest.trim_start().len();
             if !b.object.text[start..].starts_with(text) {
@@ -45,7 +70,103 @@ impl Layout {
                 stops: vec![],
             });
         }
-        Self { runs }
+        let mut review = Vec::new();
+        for (i, pair) in runs.windows(2).enumerate() {
+            let (left, right) = (&pair[0], &pair[1]);
+            if left.origin[1] - right.origin[1] < left.size * 0.68 || b.joins.contains(&left.index)
+            {
+                continue;
+            }
+            let end = left.range.end;
+            let text = &b.object.text;
+            let offset = if text[..end].ends_with('-') {
+                end - 1
+            } else if objects[left.index].text.trim_end().ends_with('\u{1b}')
+                && right.range.start == end + 1
+                && text.as_bytes().get(end) == Some(&b' ')
+            {
+                end
+            } else {
+                continue;
+            };
+            if reviewable(text, offset) {
+                review.push((i, offset));
+            }
+        }
+        Self { runs, review }
+    }
+    fn mapped_separator(
+        &self,
+        i: usize,
+        at: usize,
+        before: &str,
+        after: &str,
+        ranges: &[Range<usize>],
+    ) -> Option<usize> {
+        let pos = ranges
+            .get(i)?
+            .end
+            .checked_sub(self.runs.get(i)?.range.end.checked_sub(at)?)?;
+        (after.as_bytes().get(pos)? == before.as_bytes().get(at)? && reviewable(after, pos))
+            .then_some(pos)
+    }
+    /// Review one ambiguous line ending at a time in the live draft.
+    pub fn review_offsets(&self, before: &str, after: &str) -> Vec<i32> {
+        if self.review.is_empty() {
+            return vec![];
+        }
+        let Some(ranges) = self.styled_ranges(before, after) else {
+            return vec![];
+        };
+        self.review
+            .iter()
+            .filter_map(|&(i, at)| {
+                self.mapped_separator(i, at, before, after, &ranges)
+                    .map(|p| p as i32)
+            })
+            .collect()
+    }
+    pub(super) fn edits_join(&self, block: &Block, edit: &Edit, ranges: &[Range<usize>]) -> bool {
+        if self.review.iter().any(|&(i, at)| {
+            self.mapped_separator(i, at, &edit.expected, &edit.text, ranges)
+                .is_none()
+        }) {
+            return true;
+        }
+        // Resizing or replacing a base alone would leave the index in
+        // its old position. Recompose the pair with its relative size.
+        if !block.scripts.is_empty()
+            && (edit
+                .style
+                .points
+                .is_some_and(|p| (p - block.object.size).abs() > 0.001)
+                || self
+                    .runs
+                    .iter()
+                    .zip(ranges)
+                    .enumerate()
+                    .any(|(i, (run, range))| {
+                        (block.scripts.contains_key(&run.index)
+                            || self
+                                .runs
+                                .get(i + 1)
+                                .is_some_and(|next| block.scripts.contains_key(&next.index)))
+                            && edit.expected[run.range.clone()] != edit.text[range.clone()]
+                    }))
+        {
+            return true;
+        }
+        !block.joins.is_empty()
+            && self
+                .runs
+                .iter()
+                .zip(ranges)
+                .enumerate()
+                .any(|(i, (run, range))| {
+                    (block.joins.contains(&run.index)
+                        || (i > 0 && block.joins.contains(&self.runs[i - 1].index)))
+                        && edit.expected[run.range.clone()] != edit.text[range.clone()]
+                })
     }
     pub fn mixed(&self) -> bool {
         self.runs.windows(2).any(|p| {

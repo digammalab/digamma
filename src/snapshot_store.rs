@@ -3,7 +3,7 @@ use crate::settings::Error;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -33,7 +33,20 @@ impl Store {
         &self,
         value: &T,
         decode: Decode<T>,
-        encode: fn(u64, &T) -> Result<Vec<u8>, Error>,
+        encode: impl FnOnce(u64, &T) -> Result<Vec<u8>, Error>,
+    ) -> Result<(), Error> {
+        self.save_with(value, decode, encode, File::write_all, |from, to| {
+            fs::rename(from, to)
+        })
+    }
+
+    fn save_with<T: PartialEq>(
+        &self,
+        value: &T,
+        decode: Decode<T>,
+        encode: impl FnOnce(u64, &T) -> Result<Vec<u8>, Error>,
+        write: impl FnOnce(&mut File, &[u8]) -> std::io::Result<()>,
+        replace: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
     ) -> Result<(), Error> {
         fs::create_dir_all(&self.directory)?;
         let lock = OpenOptions::new()
@@ -83,7 +96,7 @@ impl Store {
             .create_new(true)
             .open(&temp)?;
         let result = (|| {
-            file.write_all(&bytes)?;
+            write(&mut file, &bytes)?;
             file.sync_all()?;
             drop(file);
             let (reread_sequence, reread) = decode(&fs::read(&temp)?)?;
@@ -91,12 +104,9 @@ impl Store {
                 return Err(Error::Invalid);
             }
             let target = self.directory.join(self.files[target]);
-            match fs::remove_file(&target) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-            fs::rename(&temp, &target)?;
+            // Both paths share a directory. Never unlink the previous slot first:
+            // a failed rename must leave both committed versions in place.
+            replace(&temp, &target)?;
             Ok(())
         })();
         if result.is_err() {

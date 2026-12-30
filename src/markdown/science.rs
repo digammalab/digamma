@@ -1,13 +1,16 @@
 //! Local, bounded previews. Keep the Markdown source as the only editable data.
 use crate::{SciencePart, SciencePreview};
 
-use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use tiny_skia::Pixmap;
 
+mod background;
 mod flow;
 mod plot;
+
+pub(super) use background::enable_background;
 
 pub(super) fn arrange(
     (kind, body): (&str, &str),
@@ -19,7 +22,7 @@ pub(super) fn arrange(
     dpi: f32,
 ) -> SciencePreview {
     flow::arrange(
-        preview(kind, body, (size * dpi / 16.).clamp(0.25, 4.)),
+        lookup(kind, body, (size * dpi / 16.).clamp(0.25, 4.), true),
         available,
         align,
         size,
@@ -31,12 +34,64 @@ pub(super) fn arrange(
 
 pub(super) use flow::hit;
 
-struct Entry {
+const PIXEL_LIMIT: usize = 8_000_000;
+
+#[derive(Clone, PartialEq)]
+struct Key {
     kind: String,
     body: String,
     resolution: f32,
+}
+
+struct Entry {
+    key: Key,
     preview: SciencePreview,
     pixels: usize,
+}
+
+// Workers return plain spans and premultiplied pixels. Only the Slint thread
+// constructs Images and models or measures text against the active viewport.
+#[derive(Default, Clone)]
+struct Part {
+    picture: Option<SharedPixelBuffer<Rgba8Pixel>>,
+    text: SharedString,
+    url: SharedString,
+    file: bool,
+    file_icon: bool,
+    strong: bool,
+    italic: bool,
+    strike: bool,
+    mono: bool,
+    display: bool,
+    start: i32,
+    end: i32,
+    baseline: f32,
+    density: f32,
+}
+
+impl From<Part> for SciencePart {
+    fn from(p: Part) -> Self {
+        Self {
+            picture: p
+                .picture
+                .map(Image::from_rgba8_premultiplied)
+                .unwrap_or_default(),
+            text: p.text,
+            url: p.url,
+            file: p.file,
+            file_icon: p.file_icon,
+            strong: p.strong,
+            italic: p.italic,
+            strike: p.strike,
+            mono: p.mono,
+            display: p.display,
+            start: p.start,
+            end: p.end,
+            baseline: p.baseline,
+            density: p.density,
+            ..Default::default()
+        }
+    }
 }
 
 thread_local! {
@@ -63,69 +118,105 @@ thread_local! {
 }
 
 pub(super) fn preview(kind: &str, body: &str, resolution: f32) -> SciencePreview {
+    // Export and TeX validation need a final answer even on a cache miss.
+    lookup(kind, body, resolution, false)
+}
+
+fn problem(message: &str) -> SciencePreview {
+    SciencePreview {
+        error: message.into(),
+        ..Default::default()
+    }
+}
+
+fn lookup(kind: &str, body: &str, resolution: f32, deferred: bool) -> SciencePreview {
     if kind.is_empty() {
         return SciencePreview::default();
     }
     if body.len() > 8192 {
-        return SciencePreview {
-            error: "Слишком длинный блок для просмотра".into(),
-            ..Default::default()
-        };
+        return problem("Слишком длинный блок для просмотра");
     }
-    CACHE.with_borrow_mut(|cache| {
-        if let Some(i) = cache
-            .iter()
-            .position(|v| v.kind == kind && v.body == body && v.resolution == resolution)
-        {
-            let item = cache.remove(i).unwrap();
-            let result = item.preview.clone();
-            cache.push_back(item);
-            return result;
-        }
-        let mut pixels = 0;
-        let result = match std::panic::catch_unwind(|| render(kind, body, resolution)) {
-            Ok(Ok(parts)) => {
-                pixels = parts
-                    .iter()
-                    .map(|p| p.picture.size().width as usize * p.picture.size().height as usize)
-                    .sum();
-                SciencePreview {
-                    parts: ModelRc::new(VecModel::from(parts)),
-                    ..Default::default()
-                }
-            }
-            error => SciencePreview {
-                error: match error {
-                    Ok(Err(msg)) => msg.chars().take(180).collect::<String>().into(),
-                    _ => "Не удалось отобразить блок".into(),
-                },
+    let resolution = if resolution.is_finite() {
+        resolution
+    } else {
+        1.
+    };
+    if let Some(found) = CACHE.with_borrow_mut(|cache| {
+        let i = cache.iter().position(|v| {
+            v.key.kind == kind && v.key.body == body && v.key.resolution == resolution
+        })?;
+        let item = cache.remove(i)?;
+        let result = item.preview.clone();
+        cache.push_back(item);
+        Some(result)
+    }) {
+        return found;
+    }
+    let key = Key {
+        kind: kind.into(),
+        body: body.into(),
+        resolution,
+    };
+    if deferred && let Some(in_progress) = background::request(&key) {
+        return in_progress;
+    }
+    let output = prepare(&key);
+    remember(key, output)
+}
+
+type Rendered = Result<Vec<Part>, String>;
+
+fn prepare(key: &Key) -> Rendered {
+    std::panic::catch_unwind(|| render(&key.kind, &key.body, key.resolution))
+        .unwrap_or_else(|_| Err("Не удалось отобразить блок".into()))
+}
+
+fn pixels(parts: &[Part]) -> usize {
+    parts
+        .iter()
+        .filter_map(|p| p.picture.as_ref())
+        .map(|p| p.width() as usize * p.height() as usize)
+        .sum()
+}
+
+fn remember(key: Key, output: Rendered) -> SciencePreview {
+    let mut cost = 0;
+    let result = match output {
+        Ok(parts) => {
+            cost = pixels(&parts);
+            let parts: Vec<_> = parts.into_iter().map(SciencePart::from).collect();
+            SciencePreview {
+                parts: ModelRc::new(VecModel::from(parts)),
                 ..Default::default()
-            },
-        };
+            }
+        }
+        Err(msg) => problem(&msg.chars().take(180).collect::<String>()),
+    };
+    CACHE.with_borrow_mut(|cache| {
+        // A synchronous validator can have filled the same entry in the meantime.
+        cache.retain(|entry| entry.key != key);
         cache.push_back(Entry {
-            kind: kind.into(),
-            body: body.into(),
-            resolution,
+            key,
             preview: result.clone(),
-            pixels,
+            pixels: cost,
         });
-        while cache.len() > 96 || cache.iter().map(|e| e.pixels).sum::<usize>() > 8_000_000 {
+        while cache.len() > 96 || cache.iter().map(|e| e.pixels).sum::<usize>() > PIXEL_LIMIT {
             cache.pop_front();
         }
         result
     })
 }
 
-fn picture(map: Pixmap) -> SciencePart {
+fn picture(map: Pixmap) -> Part {
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(map.width(), map.height());
     buffer.make_mut_bytes().copy_from_slice(map.data());
-    SciencePart {
-        picture: Image::from_rgba8_premultiplied(buffer),
+    Part {
+        picture: Some(buffer),
         ..Default::default()
     }
 }
 
-fn render(kind: &str, body: &str, resolution: f32) -> Result<Vec<SciencePart>, String> {
+fn render(kind: &str, body: &str, resolution: f32) -> Rendered {
     let src = body.trim();
     if src.is_empty() {
         return Err("Пустой блок".into());
@@ -145,7 +236,7 @@ fn render(kind: &str, body: &str, resolution: f32) -> Result<Vec<SciencePart>, S
     Ok(vec![picture(map)])
 }
 
-fn math(src: &str, inline: bool, resolution: f32) -> Result<SciencePart, String> {
+fn math(src: &str, inline: bool, resolution: f32) -> Result<Part, String> {
     use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
     use ratex_types::math_style::MathStyle;
     if src.len() > 2048 || src.matches(['{', '\\', '^', '_']).count() > 192 {
@@ -194,8 +285,8 @@ fn math(src: &str, inline: bool, resolution: f32) -> Result<SciencePart, String>
             image::imageops::resize(&pixels, w, h, image::imageops::FilterType::Lanczos3);
         let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
         buffer.make_mut_bytes().copy_from_slice(filtered.as_raw());
-        SciencePart {
-            picture: Image::from_rgba8_premultiplied(buffer),
+        Part {
+            picture: Some(buffer),
             ..Default::default()
         }
     } else {

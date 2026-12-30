@@ -17,6 +17,7 @@ use std::{
 
 fn candidate_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
+    #[cfg(any(debug_assertions, test))]
     if let Some(path) = std::env::var_os("PAPERFLOW_PDFIUM_DLL") {
         paths.push(PathBuf::from(path));
     }
@@ -39,7 +40,7 @@ pub fn initialize() -> Result<Pdfium, String> {
         .find(|candidate| candidate.is_file())
         .ok_or_else(|| {
             format!(
-                "Не найдена pdfium.dll. Положите pdfium.dll рядом с программой или задайте PAPERFLOW_PDFIUM_DLL (BUILD.md). Проверены: {}",
+                "Не найдена pdfium.dll. Положите комплектную библиотеку рядом с программой. Проверены: {}",
                 paths
                     .iter()
                     .map(|p| p.display().to_string())

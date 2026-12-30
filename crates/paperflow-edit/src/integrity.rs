@@ -404,6 +404,21 @@ pub(crate) fn snapshot(
     })
 }
 
+pub(crate) fn validate_resources(
+    doc: &Document,
+    pages: &[ObjectId],
+    page: ObjectId,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let mut canon = Canon::new(doc, pages, cancel);
+    canon.stage = "page resources";
+    let mut graph = Graph::default();
+    if let Some(resources) = pdf::inherited(doc, page, b"Resources")? {
+        canon.root(resources, &mut graph)?;
+    }
+    canon.drain(&mut graph)
+}
+
 pub(crate) fn resources_unchanged(
     before: &Document,
     after: &Document,

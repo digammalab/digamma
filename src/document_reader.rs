@@ -121,10 +121,13 @@ pub fn push_text_rect_bounded(rects: &mut Vec<TextRect>, rect: TextRect, limit: 
         // Compare against the larger cross-axis extent. Using the smaller
         // width lets a complete horizontal line absorb the next line as if
         // it were a vertical glyph stream (and paint the whole paragraph).
-        if (overlap_y >= last.height.max(rect.height) * 0.6
-            && gap_x <= last.height.max(rect.height) * 0.6)
-            || (overlap_x >= last.width.max(rect.width) * 0.6
-                && gap_y <= last.width.max(rect.width) * 0.6)
+        // Two similarly wide OCR zones can overlap in X even across separate
+        // lines. Limit the gap by the shorter dimension as well.
+        let w = last.width.max(rect.width);
+        let h = last.height.max(rect.height);
+        let gap_limit = w.min(h) * 0.6;
+        if (overlap_y >= h * 0.6 && gap_x <= gap_limit)
+            || (overlap_x >= w * 0.6 && gap_y <= gap_limit)
         {
             let right = (last.x + last.width).max(rect.x + rect.width);
             let bottom = (last.y + last.height).max(rect.y + rect.height);

@@ -1,0 +1,181 @@
+import { Theme } from "theme.slint";
+import { Button } from "controls.slint";
+import { ListView } from "std-widgets.slint";
+
+export struct DiffLine { local: int, disk: int, kind: int, text: string }
+export struct DiskReview {
+    token: string, name: string, dirty: bool, busy: bool, ready: bool, confirm: bool, limited: bool,
+    rows: [DiffLine], removed: int, added: int, notice: string,
+}
+
+export component DiffDialog inherits Rectangle {
+    in property <DiskReview> data;
+    callback action(string);
+    private property <color> minus: Theme.dark ? #ffb7ab : #96382f;
+    private property <color> plus: Theme.dark ? #9be4bb : #176641;
+    private property <color> before: Theme.dark ? #402d2d : #fff0ec;
+    private property <color> after: Theme.dark ? #213d30 : #e4f6eb;
+    private property <int> chosen: -1;
+    private property <bool> short: root.height < 500px;
+    background: Theme.overlay;
+    TouchArea {
+        clicked => { root.action("close"); }
+        scroll-event(e) => { return accept; }
+    }
+    function scroll-by(delta: length) {
+        list.content-y = clamp(list.content-y + delta, min(0px,list.visible-height - list.content-height),0px);
+    }
+    function dismiss() {
+        root.action(root.data.confirm ? "back" : "close");
+    }
+    function reload() {
+        if root.data.ready {
+            root.chosen = -1;
+            root.action(root.data.confirm ? "confirm" : "reload");
+        }
+    }
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if ev.text == Key.Escape { root.dismiss(); return accept; }
+            if ev.text == Key.UpArrow { root.scroll-by(48px); return accept; }
+            if ev.text == Key.DownArrow { root.scroll-by(-48px); return accept; }
+            if ev.text == Key.PageDown { root.scroll-by(-list.visible-height + 28px); return accept; }
+            if ev.text == Key.PageUp { root.scroll-by(list.visible-height - 28px); return accept; }
+            if ev.text == Key.Home { list.content-y = 0px; return accept; }
+            if ev.text == Key.End { root.scroll-by(-list.content-height); return accept; }
+            if ev.text == Key.Tab || ev.text == Key.Backtab {
+                let last = root.data.ready ? 3 : root.data.busy ? 1 : 2;
+                let back = ev.modifiers.shift || ev.text == Key.Backtab;
+                root.chosen = back ? (root.chosen <= 0 ? last : root.chosen - 1) : (root.chosen >= last ? 0 : root.chosen + 1);
+            }
+            if ev.text == Key.Return || ev.text == Key.Space {
+                if root.chosen == 0 { root.dismiss(); }
+                else if root.chosen == 1 { root.action("save"); }
+                else if root.chosen == 2 && !root.data.busy { root.action("refresh"); }
+                else if root.chosen == 3 { root.reload(); }
+            }
+            return accept;
+        }
+    }
+    card := Rectangle {
+        width: min(940px, root.width - 36px);
+        height: min(690px, root.height - (root.short ? 56px : 84px));
+        x: (parent.width - self.width)/2; y: max(42px,(parent.height - self.height)/2);
+        background: Theme.popup; border-radius: Theme.radius-panel;
+        border-width: 1px; border-color: Theme.glass-edge;
+        drop-shadow-color: Theme.shade; drop-shadow-blur: 24px; drop-shadow-offset-y: 10px;
+        TouchArea { clicked => { keys.focus(); } }
+        header := Rectangle {
+            x: 20px; y: root.short ? 10px : 18px; height: 44px; width: parent.width - 40px;
+            Rectangle {
+                x: 0px; width: 42px; height: 42px; y: 1px; background: Theme.selected; border-radius: 14px;
+                Image { x: 10px; y: 10px; width: 22px; height: 22px; source: @image-url("icons/md-note.svg"); colorize: Theme.accent; }
+            }
+            Text {
+                x: 54px; y: 0px; height: 24px; text: "Сравнение версий";
+                font-size: 19px; font-weight: 600; color: Theme.title;
+            }
+            Text {
+                x: 54px; y: 25px; height: 19px; width: parent.width - 108px;
+                text: root.data.name; overflow: elide; font-size: 13px; color: Theme.secondary;
+            }
+            Button {
+                x: parent.width - 34px; y: 5px; width: 34px; height: 34px;
+                icon: @image-url("icons/close.svg"); flat: true; accessible-label: "Закрыть сравнение";
+                clicked => { root.action("close"); }
+            }
+        }
+        legend := HorizontalLayout {
+            x: 20px; y: header.y + header.height + (root.short ? 6px : 14px);
+            width: parent.width - 40px; height: 30px; spacing: 8px;
+            Rectangle {
+                width: 150px; border-radius: 12px; background: root.before;
+                Text {
+                    text: "−  В редакторе" + (root.data.ready && !root.data.limited ? "   " + root.data.removed : "");
+                    font-size: 13px; font-weight: 600; color: root.minus; vertical-alignment: center; horizontal-alignment: center;
+                }
+            }
+            Rectangle {
+                width: 134px; border-radius: 12px; background: root.after;
+                Text {
+                    text: "+  На диске" + (root.data.ready && !root.data.limited ? "   " + root.data.added : "");
+                    font-size: 13px; font-weight: 600; color: root.plus; vertical-alignment: center; horizontal-alignment: center;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: "Обновить"; flat: true; enabled: !root.data.busy;
+                active: root.chosen == 2; clicked => { root.action("refresh"); }
+            }
+        }
+        sheet := Rectangle {
+            x: 18px; y: legend.y + legend.height + 10px;
+            width: parent.width - 36px; height: max(40px, hint.y - self.y - 6px);
+            background: Theme.paper; border-radius: 13px; border-width: 1px; border-color: Theme.line;
+            clip: true;
+            if root.data.rows.length == 0 : Text {
+                x: 20px; width: parent.width - 40px; height: parent.height;
+                text: root.data.ready ? "Текст совпадает. Метка UTF-8 и окончания строк при сравнении не учитываются." : root.data.notice;
+                color: root.data.busy || root.data.ready ? Theme.secondary : Theme.warning;
+                vertical-alignment: center; horizontal-alignment: center; wrap: word-wrap; font-size: 14px;
+            }
+            list := ListView {
+                x: 1px; y: 6px; width: parent.width - 2px; height: parent.height - 12px;
+                for line in root.data.rows : Rectangle {
+                    width: parent.visible-width; height: max(30px, body.preferred-height + 10px);
+                    background: line.kind == -1 ? root.before : line.kind == 1 ? root.after : line.kind == 2 ? Theme.panel : transparent;
+                    property <color> ink: line.kind == -1 ? root.minus : line.kind == 1 ? root.plus : Theme.muted;
+                    if line.kind != 2 : Rectangle {
+                        x: 0px; width: 102px; height: parent.height;
+                        Text {
+                            x: 2px; y: 6px; width: 46px; horizontal-alignment: right; text: line.local > 0 ? "" + line.local : "";
+                            font-family: "Consolas"; font-size: 12px; color: line.kind == -1 ? root.minus : Theme.muted;
+                        }
+                        Text {
+                            x: 50px; y: 6px; width: 46px; horizontal-alignment: right; text: line.disk > 0 ? "" + line.disk : "";
+                            font-family: "Consolas"; font-size: 12px; color: line.kind == 1 ? root.plus : Theme.muted;
+                        }
+                        Rectangle { x: 101px; width: 1px; background: Theme.line; }
+                    }
+                    Text {
+                        x: 104px; y: 4px; width: 26px; text: line.kind == -1 ? "−" : line.kind == 1 ? "+" : "";
+                        horizontal-alignment: center; color: parent.ink; font-size: 15px; font-weight: 600;
+                    }
+                    body := Text {
+                        x: line.kind == 2 ? 12px : 133px; y: 5px; width: max(0px,parent.width - self.x - 12px);
+                        font-family: line.kind == 2 ? "Onest" : "Consolas";
+                        font-size: line.kind == 2 ? 12px : 14px;
+                        text: line.text; wrap: word-wrap;
+                        horizontal-alignment: line.kind == 2 ? center : left;
+                        color: line.kind == 2 ? Theme.secondary : Theme.text;
+                    }
+                }
+            }
+        }
+        hint := Text {
+            x: 22px; width: parent.width - 44px; y: commands.y - self.height - 6px; height: 34px;
+            text: root.data.confirm ? "Заменить несохранённые правки текстом с диска? Файл на диске не изменится."
+                : root.data.ready && root.data.notice != "" ? root.data.notice
+                : "Чтобы оставить обе версии, сохраните текст из редактора под новым именем.";
+            color: root.data.confirm || (root.data.ready && root.data.notice != "") ? Theme.warning : Theme.secondary;
+            vertical-alignment: center; font-size: 13px; wrap: word-wrap;
+        }
+        commands := HorizontalLayout {
+            x: 18px; width: parent.width - 36px; y: parent.height - self.height - (root.short ? 12px : 18px);
+            height: 34px; spacing: 8px;
+            Button { text: root.data.confirm ? "Назад" : "Закрыть"; active: root.chosen == 0; clicked => { root.dismiss(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: root.data.confirm ? "Заменить текст" : "Перечитать";
+                danger: root.data.confirm; active: root.chosen == 3; enabled: root.data.ready;
+                clicked => { root.reload(); }
+            }
+            Button {
+                text: "Сохранить как…"; icon: @image-url("icons/menu-save-as.svg");
+                primary: true; border-color: Theme.accent; border-width: root.chosen == 1 ? 2px : 0px;
+                clicked => { root.action("save"); }
+            }
+        }
+    }
+}

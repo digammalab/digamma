@@ -4,11 +4,70 @@ use super::callout;
 use super::*;
 use pulldown_cmark::{Alignment, Event, LinkType, Options, Parser, Tag};
 
-fn needs_char_wrap(raw: &str) -> bool {
-    raw.len() >= 32
-        && raw
-            .split_whitespace()
-            .any(|token| token.chars().nth(31).is_some())
+// StyledText stores inline colours literally. Only the screen preview of
+// coloured spans needs a second palette. Preserve source, links and code.
+fn dark_style(md: &str) -> Option<slint::StyledText> {
+    if !md.contains("<font color=\"#") {
+        return None;
+    }
+    let mut preview = String::new();
+    let mut last = 0;
+    for (event, span) in Parser::new_ext(
+        md,
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_WIKILINKS,
+    )
+    .into_offset_iter()
+    {
+        let Event::InlineHtml(tag) = event else {
+            continue;
+        };
+        let Some(color) = tag
+            .strip_prefix("<font color=\"")
+            .and_then(|s| s.strip_suffix("\">"))
+        else {
+            continue;
+        };
+        if let Some(ink) = dark_ink(color) {
+            preview.push_str(&md[last..span.start]);
+            preview.push_str(&format!("<font color=\"{ink}\">"));
+            last = span.end;
+        }
+    }
+    if last == 0 {
+        return None;
+    }
+    preview.push_str(&md[last..]);
+    slint::StyledText::from_markdown(&preview).ok()
+}
+
+fn dark_ink(color: &str) -> Option<String> {
+    // Keep tag colours in sync with Desk.palette and the three formatting tools.
+    const DARK: [&str; 6] = [
+        "#82EFCF", "#9ECEFF", "#FFA694", "#CCB0FF", "#FFA6D4", "#FFD374",
+    ];
+    let color = color.to_ascii_uppercase();
+    let tag = match color.as_str() {
+        "#23966A" => Some(0),
+        "#4785DB" => Some(1),
+        "#D95555" => Some(2),
+        _ => super::desk::index::COLORS.iter().position(|c| *c == color),
+    };
+    if let Some(i) = tag {
+        return Some(DARK[i].to_owned());
+    }
+    let hex = color.strip_prefix('#')?;
+    let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+    // Lift dark custom colours toward white without changing the order of
+    // the channels. Keep already bright author colours intact.
+    let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+    // #b8b8b8 still contrasts with the active search fill and the selection.
+    const MIN_LUMA: f32 = 184.0;
+    if luma >= MIN_LUMA {
+        return None;
+    }
+    let factor = (255.0 - MIN_LUMA) / (255.0 - luma);
+    let [r, g, b] = [r, g, b].map(|v| (255.0 - f32::from(255 - v) * factor).round() as u8);
+    Some(format!("#{r:02X}{g:02X}{b:02X}"))
 }
 
 fn inline(raw: &str, bold: bool) -> NoteCell {
@@ -115,6 +174,7 @@ fn inline(raw: &str, bold: bool) -> NoteCell {
         md = super::desk::index::paint(&md);
     }
     if let Ok(style) = slint::StyledText::from_markdown(&md) {
+        cell.styled_dark = dark_style(&md).unwrap_or_else(|| style.clone());
         cell.styled = style;
         cell.rich = true;
         if !plain.is_empty() {
@@ -182,7 +242,6 @@ fn table_row(block: &mut NoteBlock, align: &[Alignment], header: bool) {
         {
             cell.formula = unescaped.into();
         }
-        cell.hard_wrap = needs_char_wrap(body);
         cell.raw = body.into();
         super::media::bind_photos(&mut cell);
         cell.bytes = cell.raw.len() as i32;
@@ -219,7 +278,7 @@ fn table_row(block: &mut NoteBlock, align: &[Alignment], header: bool) {
     block.cells = ModelRc::new(VecModel::from(cells));
 }
 
-fn line_content(block: &NoteBlock) -> String {
+pub(super) fn line_content(block: &NoteBlock) -> String {
     let mut raw = block.raw.as_str();
     if block.callout > 0 {
         if block.head
@@ -307,6 +366,7 @@ pub(super) fn structure(source: &str) -> (Vec<usize>, Vec<NoteBlock>) {
         let end = starts.partition_point(|&v| v < span.end).max(first + 1);
         let lines = &mut rows[first..end];
         match ev {
+            Event::Start(Tag::Item) => lines[0].list_item = true,
             Event::Start(Tag::Heading { level, .. }) => {
                 lines[0].level = level as i32;
                 if lines.len() > 1 {
@@ -346,17 +406,22 @@ pub(super) fn structure(source: &str) -> (Vec<usize>, Vec<NoteBlock>) {
                 for line in lines.iter_mut() {
                     line.code = true;
                 }
-                if kind.is_fenced() {
+                if let pulldown_cmark::CodeBlockKind::Fenced(info) = kind {
                     lines[0].fence = true;
-                    let mark = lines[0].raw.trim_start().chars().next().unwrap_or('`');
-                    let last = lines.last_mut().unwrap();
-                    let tail = last.raw.trim();
-                    if tail.len() >= 3 && tail.trim_matches(mark).is_empty() {
-                        last.fence = true;
-                        if let pulldown_cmark::CodeBlockKind::Fenced(info) = kind
-                            && lines.len() >= 2
-                            && let Some(language @ ("math" | "latex" | "plot" | "mermaid")) =
-                                info.split_whitespace().next()
+                    // Closing markers must be at least as long as the opening
+                    // fence. A shorter marker is literal code inside the block.
+                    let opener = &source[span.start..];
+                    let mark = opener.chars().next().unwrap_or('`');
+                    let count = opener.chars().take_while(|c| *c == mark).count();
+                    let last = lines.last().unwrap();
+                    let tail = callout::strip_quotes(&last.raw, last.quotes).trim();
+                    let closed = lines.len() > 1
+                        && tail.len() >= count.max(3)
+                        && tail.trim_matches(mark).is_empty();
+                    if closed {
+                        lines.last_mut().unwrap().fence = true;
+                        if let Some(language @ ("math" | "latex" | "plot" | "mermaid")) =
+                            info.split_whitespace().next()
                         {
                             let body = lines[1..lines.len() - 1]
                                 .iter()
@@ -370,8 +435,10 @@ pub(super) fn structure(source: &str) -> (Vec<usize>, Vec<NoteBlock>) {
                                 .collect::<Vec<_>>()
                                 .join("\n");
                             attach(lines, language, &body);
+                            continue;
                         }
                     }
+                    syntax::prepare(lines, &info, closed);
                 }
             }
             Event::Start(Tag::BlockQuote(_)) => {
@@ -411,6 +478,7 @@ pub(super) fn structure(source: &str) -> (Vec<usize>, Vec<NoteBlock>) {
             _ => {}
         }
     }
+    super::sections::measure(&mut rows);
     (starts, rows)
 }
 
@@ -463,7 +531,22 @@ fn front_matter(source: &str, rows: &mut [NoteBlock], starts: &[usize]) -> usize
         };
         row.meta_key = key.into();
         row.meta_value = unquote(value).into();
-        if matches!(key, "tags" | "теги") && !value.is_empty() {
+        if matches!(
+            key,
+            "authors" | "materials" | "models" | "methods" | "regime"
+        ) && let Ok(items) = serde_json::from_str::<Vec<String>>(value)
+        {
+            row.meta_value = if items.is_empty() {
+                "—".into()
+            } else {
+                items.join(", ").into()
+            };
+            if items.len() <= 10 {
+                row.meta_tags = ModelRc::new(VecModel::from(
+                    items.into_iter().map(Into::into).collect::<Vec<_>>(),
+                ));
+            }
+        } else if matches!(key, "tags" | "теги") && !value.is_empty() {
             let raw = value
                 .strip_prefix('[')
                 .and_then(|v| v.strip_suffix(']'))
@@ -502,7 +585,8 @@ fn attach(lines: &mut [NoteBlock], kind: &str, body: &str) {
 }
 
 pub(super) fn refresh(row: &mut NoteBlock) {
-    let content = line_content(row);
+    let task = lists::task_body(row);
+    let content = task.clone().unwrap_or_else(|| line_content(row));
     // TeX already has its own escapes. Markdown would collapse matrix row breaks.
     let mut cell = if row.meta > 0
         || row.code
@@ -519,7 +603,10 @@ pub(super) fn refresh(row: &mut NoteBlock) {
         inline(&content, false)
     };
     if row.science == "inline" || (row.science == "math" && !row.code && row.math_first == 0) {
-        cell.formula = if row.science == "inline" {
+        cell.formula = if let Some(body) = task {
+            cell.formula_offset = row.task_offset;
+            body.into()
+        } else if row.science == "inline" {
             // Callout headers and quote prefixes are hidden in the rendered line.
             cell.formula_offset = row.raw.rfind(row.body.as_str()).unwrap_or(0) as i32;
             row.body.clone()
@@ -527,7 +614,6 @@ pub(super) fn refresh(row: &mut NoteBlock) {
             row.raw.clone()
         };
     }
-    cell.hard_wrap = needs_char_wrap(&row.raw);
     cell.raw = row.raw.clone();
     super::media::bind_photos(&mut cell);
     cell.bytes = cell.raw.len() as i32;

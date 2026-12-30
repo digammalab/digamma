@@ -1,6 +1,7 @@
 use crate::{
     AppWindow, SelectionRect, document_session::DocumentSession, document_worker::WorkerRequest,
     edit_state::AfterEdit, format::DocumentFormat, tab_manager::TabManager,
+    worker_documents::SaveMode,
 };
 use slint::{ComponentHandle, Model};
 use std::{cell::RefCell, rc::Rc, sync::mpsc};
@@ -159,11 +160,21 @@ fn pick(ui: &AppWindow, x: f32, y: f32) -> i32 {
     best.1
 }
 
+// Tab paths are resolved on open/adoption. Keep the rendering tick free of
+// filesystem calls. The worker validates the path, vault and bytes on save.
+fn library_pdf_root(s: &DocumentSession) -> Option<std::path::PathBuf> {
+    if s.format != Some(DocumentFormat::Pdf) || s.pending_library_copy.is_some() {
+        return None;
+    }
+    crate::library::vault_root().filter(|root| !crate::library::hidden(root, &s.resolved_path))
+}
+
 pub fn show(ui: &AppWindow, session: &DocumentSession) {
     let edit = &session.editor;
     ui.set_edit_open(edit.mode);
     ui.set_edit_tool(edit.tool);
     let mut screen = SelectionRect::default();
+    let mut obstacle = SelectionRect::default();
     if edit.mode
         && edit.tool != 0
         && let Some(entry) = &edit.selected
@@ -193,6 +204,18 @@ pub fn show(ui: &AppWindow, session: &DocumentSession) {
             (o.matrix[3] / o.size).clamp(1.02, 1.6)
         };
         let line_height = leading * em * scale;
+        if let Some(conflict) = edit.conflict
+            && edit.issue.is_some()
+        {
+            let [x0, y0, x1, y1] = conflict.area.map(|v| v as f32);
+            let scale_y = p.height / size.height.max(1.);
+            obstacle = SelectionRect {
+                x: (x0 - origin) * scale,
+                y: (baseline - y1) * scale_y,
+                width: ((x1 - x0) * scale).max(3.),
+                height: ((y1 - y0) * scale_y).max(2.),
+            };
+        }
         screen = SelectionRect {
             x: (session.layout.width.max(ui.get_viewer_width()) - p.width) * 0.5 + origin * scale,
             y: p.y + (size.height - baseline) * p.height / size.height.max(1.),
@@ -248,15 +271,58 @@ pub fn show(ui: &AppWindow, session: &DocumentSession) {
         } else {
             run_model(edit, ui.get_block_scale()).unwrap_or_default()
         };
+        let review = edit
+            .selected
+            .as_ref()
+            .zip(edit.original_layout())
+            .filter(|_| !key.is_empty())
+            .map(|(entry, layout)| layout.review_offsets(&entry.object.text, &edit.replacement))
+            .unwrap_or_default();
+        ui.set_block_breaks(slint::ModelRc::new(slint::VecModel::from(review)));
         ui.set_block_key(key.into());
         ui.set_block_depth(depth);
         ui.set_block_runs(slint::ModelRc::new(slint::VecModel::from(runs)));
     }
     ui.set_block_proof(edit.proof.is_some() && ui.get_block_runs().row_count() > 0);
     ui.set_block_screen(screen);
+    ui.set_block_obstacle(obstacle);
+    ui.set_block_lift(
+        edit.conflict
+            .filter(|_| edit.issue.is_some() && edit.tool == 1)
+            .map_or(0, |c| c.lift),
+    );
+    ui.set_block_widen(
+        edit.conflict
+            .filter(|_| edit.issue.is_some() && edit.tool == 1)
+            .map_or(0, |c| c.widen),
+    );
+    let mut hint = Vec::new();
+    if let Some(proof) = &edit.proof_layout {
+        if proof.substitutes > 0 {
+            hint.push(format!("Подстановка · {}", proof.substitutes));
+        }
+        if proof.compact_spaces {
+            hint.push("Пробелы плотнее".into());
+        }
+        if proof.tighter_by > 0. {
+            let scope = if proof.variable_spacing { "до " } else { "" };
+            hint.push(format!("Интервал {scope}−{:.1} пт", proof.tighter_by).replace('.', ","));
+        }
+    }
+    ui.set_block_unmapped_links(
+        edit.proof_layout
+            .as_ref()
+            .map_or(0, |p| p.unmapped_links as i32),
+    );
+    ui.set_block_hint(hint.join("   ").into());
     ui.set_edit_busy(edit.busy());
     ui.set_edit_dirty(edit.dirty);
-    ui.set_edit_can_save(edit.can_save() || edit.can_finish_block());
+    let library_pdf = library_pdf_root(session).is_some();
+    let ready = session.pending_library_copy.is_none();
+    let save = ready && (edit.can_save() || edit.can_finish_block());
+    ui.set_edit_library_pdf(library_pdf);
+    ui.set_edit_can_save(save);
+    ui.set_edit_can_copy(save || (library_pdf && edit.can_export()));
     ui.set_edit_changed(edit.changed_draft());
     ui.set_edit_has_object(edit.mode && edit.selected.is_some());
     ui.set_edit_text_available(edit.can_edit_text());
@@ -398,7 +464,7 @@ pub fn show(ui: &AppWindow, session: &DocumentSession) {
     } else {
         None
     };
-    ui.set_edit_preview_visible(edit.mode && candidate.is_some());
+    ui.set_edit_preview_visible(candidate.is_some());
     ui.set_edit_background_visible(edit.mode && layer.is_some());
     ui.set_edit_preview_page((edit.page) as i32 - 1);
     ui.set_block_clean(layer.cloned().unwrap_or_default());
@@ -530,15 +596,37 @@ pub fn install(
         let weak = window.as_weak();
         let st = Rc::clone(state);
         let tx = tx.clone();
+        window.on_edit_save_library(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut tabs = st.borrow_mut();
+            let Some(s) = tabs.active_mut() else { return };
+            let Some(key) = s.key() else { return };
+            let Some(root) = library_pdf_root(s) else {
+                // A stale click must never fall back to writing an external file.
+                show(&ui, s);
+                return;
+            };
+            if s.editor.can_finish_block() {
+                s.editor
+                    .finish_then(key, AfterEdit::Save(SaveMode::Library, root), &tx);
+            } else {
+                s.editor.save(key, SaveMode::Library, root, &tx);
+            }
+            show(&ui, s);
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(state);
+        let tx = tx.clone();
         window.on_edit_save(move || {
-            let Some((generation, key, path)) = st
-                .borrow()
-                .active()
-                .and_then(|s| {
-                    (s.editor.can_save() || s.editor.can_finish_block())
-                        .then(|| (s.generation, s.key(), s.path.clone()))
-                })
-                .and_then(|(g, k, p)| k.map(|k| (g, k, p)))
+            let Some((generation, key, path, mode)) = st.borrow().active().and_then(|s| {
+                let key = s.key()?;
+                let mode = if library_pdf_root(s).is_some() { SaveMode::Detached } else { SaveMode::Copy };
+                (s.pending_library_copy.is_none() && (s.editor.can_save() || s.editor.can_finish_block()
+                    || (mode == SaveMode::Detached && s.editor.can_export())))
+                    .then(|| (s.generation, key, s.path.clone(), mode))
+            })
             else {
                 return;
             };
@@ -547,7 +635,7 @@ pub fn install(
                 path.file_stem().unwrap_or_default().to_string_lossy()
             );
             let output = rfd::FileDialog::new()
-                .set_title("Сохранить копию PDF — выберите новое имя")
+                .set_title("Сохранить копию PDF — прежний текст и удалённые комментарии могут остаться в файле")
                 .add_filter("PDF", &["pdf"])
                 .set_directory(path.parent().unwrap_or_else(|| std::path::Path::new(".")))
                 .set_file_name(name)
@@ -561,9 +649,9 @@ pub fn install(
                 && let Some(output) = output
             {
                 if s.editor.can_finish_block() {
-                    s.editor.finish_then(key, AfterEdit::Save(output), &tx);
+                    s.editor.finish_then(key, AfterEdit::Save(mode, output), &tx);
                 } else {
-                    s.editor.save_copy(key, output, &tx);
+                    s.editor.save(key, mode, output, &tx);
                 }
             }
             if let Some(active) = tabs.active() {

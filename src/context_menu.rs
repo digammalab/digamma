@@ -81,6 +81,9 @@ impl State {
     pub fn show_local(&self, ui: &AppWindow) {
         self.local.show(ui);
     }
+    pub fn select_local(&mut self, ui: &AppWindow, page: usize, index: usize) -> bool {
+        self.local.select(ui, page, index)
+    }
     fn place_reply(&mut self, key: Key, position: Option<(f32, f32)>) -> bool {
         let Some((draft_key, mark, _)) = &mut self.compose else {
             return false;
@@ -147,13 +150,16 @@ impl State {
             self.color = index;
         }
     }
-    pub fn committed(&mut self, before: Key) {
+    pub fn committed(&mut self, before: Key) -> bool {
         if let Some((key, mark, _)) = self.preparing.take()
             && before == key
-            && self.by_author
         {
-            crate::library::assign(&mark.author, self.color);
+            if self.by_author {
+                crate::library::assign(&mark.author, self.color);
+            }
+            return self.editing.is_none() && !mark.contents.trim().is_empty();
         }
+        false
     }
 }
 fn sample(ui: &AppWindow, state: &State) {
@@ -331,8 +337,8 @@ pub fn poll(ui: &AppWindow, s: &mut DocumentSession, tx: &mpsc::Sender<WorkerReq
     if !s.editor.busy()
         && let Some((key, mark, size)) = s.context.quick.take()
         && s.key() == Some(key)
-        && s.editor.mode
         && s.editor.mode_available()
+        && s.editor.pdf_bound()
     {
         if !s.editor.prepare_annotation(key, size, mark, tx) {
             s.editor.annotation_error("annotation_stale_selection");
@@ -522,8 +528,7 @@ pub fn install(
             };
             s.jump_to = Some(record.page);
             s.jump_rect = record.rect;
-            s.editor.cancel(false, &mut s.version.guard, &tx);
-            s.editor.enable(key, &tx);
+            s.editor.begin_annotation(key, &mut s.version.guard, &tx);
             s.context.editing = None;
             s.context.keep_color = false;
             s.context.problem.clear();
@@ -564,8 +569,7 @@ pub fn install(
             };
             s.jump_to = Some(record.page);
             s.jump_rect = record.rect;
-            s.editor.cancel(false, &mut s.version.guard, &tx);
-            s.editor.enable(key, &tx);
+            s.editor.begin_annotation(key, &mut s.version.guard, &tx);
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (reply_tx, reply) = mpsc::channel();
             if tx
@@ -675,7 +679,7 @@ pub fn install(
             );
             ui.set_context_can_comment(writable || ui.get_is_djvu());
             ui.set_context_can_select(!s.editor.mode);
-            if !s.editor.mode && !ui.get_is_djvu() {
+            if !s.editor.mode {
                 let path = s.resolved_path.to_string_lossy();
                 ui.set_context_registered(crate::library::desk(|d| {
                     d.papers.contains_key(path.as_ref())
@@ -739,14 +743,13 @@ pub fn install(
                 return;
             }
             match action {
-                11..=13
-                    if !s.editor.mode && s.format == Some(crate::format::DocumentFormat::Pdf) =>
-                {
+                11..=14 if !s.editor.mode && s.format.is_some() => {
                     // Desk borrows the same tab manager and must see the selection intact.
                     drop(tabs);
                     let op = match action {
                         11 => "quote-book",
                         12 => "current-paper",
+                        14 => "quote-library",
                         _ => "papers",
                     };
                     ui.global::<crate::Desk>().invoke_action(op.into(), 0);
@@ -821,8 +824,7 @@ pub fn install(
                         rgb,
                     };
                     if !ui.get_is_djvu() {
-                        s.editor.cancel(false, &mut s.version.guard, &tx);
-                        s.editor.enable(at.key, &tx);
+                        s.editor.begin_annotation(at.key, &mut s.version.guard, &tx);
                     }
                     s.context.compose = Some((at.key, mark, at.size));
                     show(&ui, s);

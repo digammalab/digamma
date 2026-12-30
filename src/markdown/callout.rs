@@ -123,9 +123,10 @@ fn key(rows: &[NoteBlock], head: usize) -> (String, usize) {
 }
 
 impl State {
-    fn refold(&mut self) {
+    pub(super) fn refold(&mut self) {
         let mut rows: Vec<_> = self.view.blocks.iter().collect();
         apply(&mut rows, &self.folds);
+        self.sections.apply(&mut rows, &mut self.view);
         for (i, row) in rows.into_iter().enumerate() {
             if self.view.blocks.row_data(i).as_ref() != Some(&row) {
                 self.view.blocks.set_row_data(i, row);
@@ -138,6 +139,7 @@ impl State {
         if !self.view.blocks.row_data(row).is_some_and(|b| b.hidden) {
             return;
         }
+        self.sections.expose(&self.view.blocks, row, row);
         let rows: Vec<_> = self.view.blocks.iter().collect();
         for head in 0..row {
             if rows[head].head && rows[head].fold == 2 && row < end(&rows, head) {

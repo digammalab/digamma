@@ -1,0 +1,259 @@
+import { ListView } from "std-widgets.slint";
+import { Button, Tool } from "controls.slint";
+import { Theme } from "theme.slint";
+
+export struct MdHeading { line: int, level: int, title: string, done: bool }
+
+// Keep keyboard focus in the filter, including while traversing the results.
+export component MdOutline inherits Rectangle {
+    in property <int> ticket;
+    in property <bool> by-line;
+    in property <bool> tasks;
+    in property <int> tasks-total;
+    in property <int> tasks-done;
+    in property <bool> open-only;
+    in property <int> total;
+    in property <int> line;
+    in property <int> initial;
+    in property <int> folded;
+    in property <[MdHeading]> entries;
+    in property <length> preferred-top;
+    callback action(string,int,string);
+    private property <int> cursor;
+    private property <bool> narrow: card.width < 334px;
+    private property <bool> compact-tabs: card.width < 302px;
+    private property <bool> tab-icons: card.width >= 390px || root.compact-tabs;
+    private property <length> list-top: root.tasks ? 131px : 94px;
+    private property <bool> possible: root.by-line ? root.line > 0 : root.entries.length > 0;
+    private property <length> step: 34px;
+    function choose(index: int) {
+        if root.possible { root.action("nav-go", index, filter.text); }
+    }
+    function switch-tab(backwards: bool) {
+        if root.tasks { root.action(backwards ? "nav-line" : "nav-outline",0,""); }
+        else if root.by-line { root.action(backwards ? "nav-outline" : "nav-tasks",0,""); }
+        else { root.action(backwards ? "nav-tasks" : "nav-line",0,""); }
+    }
+    function toggle-open() {
+        if root.tasks-total > 0 {
+            root.action("nav-open-only",0,filter.text);
+            filter.focus();
+            results.content-y = 0px;
+            root.select(root.initial);
+        }
+    }
+    function select(index: int) {
+        root.cursor = clamp(index, 0, max(0,root.entries.length - 1));
+        let top = root.cursor * root.step;
+        if top + results.content-y < 0px { results.content-y = -top; }
+        else if top + root.step + results.content-y > results.visible-height {
+            results.content-y = min(0px, results.visible-height - top - root.step);
+        }
+    }
+    function start() {
+        filter.text = root.by-line ? "" + root.line : "";
+        filter.focus();
+        filter.select-all();
+        results.content-y = 0px;
+        root.select(root.initial);
+    }
+    changed ticket => { if root.visible {root.start();} }
+    changed visible => { if root.visible {root.start();} }
+    changed entries => { if root.visible {root.select(root.initial);} }
+    background: Theme.overlay.with-alpha(Theme.dark ? 0.30 : 0.11);
+    TouchArea {
+        clicked => { root.action("nav-cancel",0,""); }
+        scroll-event(e) => {return accept;}
+    }
+    card := Rectangle {
+        width: min(474px,max(0px,root.width - 16px));
+        height: min(max(0px,root.height - 16px),root.by-line ? 139px : root.list-top + 39px + clamp(root.entries.length,1,9) * root.step);
+        x: (parent.width - self.width)/2;
+        y: max(8px,min(root.preferred-top,root.height - self.height - 8px));
+        background: Theme.popup; border-width: 1px; border-color: Theme.line;
+        border-radius: Theme.radius-panel;
+        drop-shadow-color: Theme.shade; drop-shadow-blur: 20px; drop-shadow-offset-y: 6px;
+        clip: true;
+        TouchArea { }
+        HorizontalLayout {
+            x: 10px; y: 9px; width: parent.width - 20px; height: 32px;
+            spacing: 4px; cross-axis-alignment: center;
+            Tool {
+                text: root.compact-tabs && !self.active ? "" : "Оглавление";
+                icon: root.tab-icons ? @image-url("icons/outline.svg") : @image-url("");
+                active: !root.by-line && !root.tasks; accessible-label: "Оглавление (Ctrl+Shift+O)";
+                clicked => { root.action("nav-outline",0,""); }
+            }
+            Tool {
+                text: root.compact-tabs && !self.active ? "" : "Строка";
+                icon: root.tab-icons ? @image-url("icons/md-lines.svg") : @image-url("");
+                active: root.by-line; accessible-label: "Перейти к строке (Ctrl+G)";
+                clicked => { root.action("nav-line",0,""); }
+            }
+            Tool {
+                text: root.compact-tabs && !self.active ? "" : "Задачи";
+                icon: root.tab-icons ? @image-url("icons/md-task.svg") : @image-url("");
+                active: root.tasks; accessible-label: "Задачи в заметке";
+                clicked => { root.action("nav-tasks",0,""); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if card.width > 458px : Text {
+                text: root.tasks ? "Tab" : root.by-line ? "Ctrl+G" : "Ctrl+Shift+O";
+                font-size: 12px; color: Theme.muted;
+            }
+            Tool {
+                icon: @image-url("icons/close.svg"); accessible-label: "Закрыть (Esc)";
+                clicked => { root.action("nav-cancel",0,""); }
+            }
+        }
+        input := Rectangle {
+            x: 12px; y: 50px; width: parent.width - 24px; height: 36px;
+            background: Theme.paper; border-radius: 8px;
+            border-color: filter.has-focus ? Theme.accent : Theme.line;
+            border-width: filter.has-focus ? 2px : 1px;
+            Image {
+                x: 10px; y: 9px; width: 18px; height: 18px;
+                source: root.by-line ? @image-url("icons/md-lines.svg") : @image-url("icons/search.svg");
+                colorize: Theme.muted;
+            }
+            if filter.text == "" : Text {
+                x: filter.x; width: filter.width; font-size: 14px; vertical-alignment: center;
+                text: root.tasks ? "Найти задачу" : root.by-line ? "Номер строки" : "Найти заголовок";
+                color: Theme.muted; overflow: elide;
+            }
+            filter := TextInput {
+                x: 36px; width: max(0px,parent.width - 46px); height: parent.height;
+                font-size: 14px; color: Theme.text; single-line: true;
+                vertical-alignment: center; enabled: root.visible;
+                selection-background-color: Theme.accent; selection-foreground-color: Theme.on-accent;
+                accessible-label: root.tasks ? "Фильтр задач" : root.by-line ? "Строка от 1 до " + root.total : "Фильтр заголовков";
+                edited => {
+                    root.action("nav-filter",0,self.text);
+                    results.content-y = 0px;
+                    root.select(root.initial);
+                }
+                key-pressed(ev) => {
+                    if ev.text == Key.Escape { root.action("nav-cancel",0,""); return accept; }
+                    if ev.text == Key.Return { root.choose(root.cursor); return accept; }
+                    if ev.text == Key.Tab || ev.text == Key.Backtab {
+                        root.switch-tab(ev.modifiers.shift || ev.text == Key.Backtab); return accept;
+                    }
+                    if root.tasks && ev.modifiers.control && ev.text == Key.Space { root.toggle-open(); return accept; }
+                    if !root.by-line {
+                        if ev.text == Key.DownArrow { root.select(root.cursor+1); return accept; }
+                        if ev.text == Key.UpArrow { root.select(root.cursor - 1); return accept; }
+                        let page = max(1,floor(results.visible-height / root.step));
+                        if ev.text == Key.PageDown { root.select(root.cursor+page); return accept; }
+                        if ev.text == Key.PageUp { root.select(root.cursor - page); return accept; }
+                        if ev.modifiers.control && ev.text == Key.Home { root.select(0); return accept; }
+                        if ev.modifiers.control && ev.text == Key.End { root.select(root.entries.length - 1); return accept; }
+                    }
+                    return reject;
+                }
+            }
+        }
+        if root.tasks : HorizontalLayout {
+            x: 16px; y: 93px; width: parent.width - 28px; height: 32px;
+            spacing: 16px; cross-axis-alignment: center;
+            Rectangle {
+                horizontal-stretch: 1; min-width: 24px; height: 28px;
+                Text {
+                    x: 0px; y: 0px; height: 18px; width: parent.width;
+                    accessible-label: "Выполнено задач " + root.tasks-done + " из " + root.tasks-total;
+                    text: root.narrow ? root.tasks-done + " / " + root.tasks-total
+                        : "Выполнено " + root.tasks-done + " из " + root.tasks-total;
+                    font-size: 13px; font-weight: 500; color: Theme.secondary; overflow: elide;
+                }
+                Rectangle {
+                    x: 0px; y: 22px; width: parent.width; height: 4px; border-radius: 2px;
+                    background: Theme.line;
+                    if root.tasks-done > 0 : Rectangle {
+                        x: 0px; width: parent.width * root.tasks-done / max(1,root.tasks-total);
+                        height: parent.height; border-radius: 2px; background: Theme.accent;
+                    }
+                }
+            }
+            Button {
+                text: root.compact-tabs ? "Открытые" : "Только открытые";
+                enabled: root.tasks-total > 0; active: root.open-only;
+                accessible-label: root.open-only ? "Показать все задачи (Ctrl+Пробел)" : "Только открытые задачи (Ctrl+Пробел)";
+                clicked => { root.toggle-open(); }
+            }
+        }
+        results := ListView {
+            visible: !root.by-line; x: 10px; y: root.list-top;
+            width: parent.width - 20px; height: max(0px,parent.height - self.y - 39px);
+            horizontal-scrollbar-policy: always-off;
+            for entry[i] in root.entries : item := Rectangle {
+                width: results.visible-width; height: root.step;
+                private property <bool> chosen: root.cursor == i;
+                accessible-role: button;
+                accessible-label: entry.title + (root.tasks ? (entry.done ? ", выполнена" : ", открыта")
+                    : ", уровень " + entry.level) + ", строка " + entry.line;
+                accessible-action-default => { root.choose(i); }
+                Rectangle {
+                    x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                    border-radius: 8px;
+                    background: pick.pressed ? Theme.pressed : item.chosen ? Theme.selected : pick.has-hover ? Theme.hover : transparent;
+                }
+                kind := Text {
+                    x: 9px + (root.tasks ? 0px : (entry.level - 1) * (root.narrow ? 7px : 14px)); width: 22px;
+                    text: root.tasks ? "" : "H" + entry.level; vertical-alignment: center; font-size: 12px;
+                    color: item.chosen ? Theme.accent : Theme.muted;
+                }
+                if root.tasks : Rectangle {
+                    x: kind.x; width: 16px; height: 16px; border-radius: 8px;
+                    background: entry.done ? Theme.accent : transparent;
+                    border-width: 1.5px; border-color: entry.done || item.chosen ? Theme.accent : Theme.muted;
+                    if entry.done : Path {
+                        x: 3px; y: 4px; width: 10px; height: 8px;
+                        stroke: Theme.on-accent; stroke-width: 1.6px; fill: transparent;
+                        MoveTo { x: 0; y: 4; } LineTo { x: 4; y: 8; } LineTo { x: 11; y: 0; }
+                    }
+                }
+                Text {
+                    x: kind.x + kind.width + 4px; width: max(1px,number.x - self.x - 6px);
+                    text: entry.title; font-size: 14px; font-weight: (!root.tasks && entry.level == 1) || item.chosen ? 600 : 400;
+                    vertical-alignment: center; overflow: elide; color: item.chosen ? Theme.accent : entry.done ? Theme.muted : Theme.text;
+                }
+                number := Text {
+                    x: parent.width - self.width - 10px; width: self.preferred-width;
+                    text: entry.line; font-family: "Consolas"; font-size: 12px;
+                    vertical-alignment: center; color: item.chosen ? Theme.accent : Theme.muted;
+                }
+                pick := TouchArea { mouse-cursor: pointer; clicked => { root.choose(i); } }
+            }
+        }
+        if !root.by-line && root.entries.length == 0 : Text {
+            x: 16px; width: parent.width - 32px; y: root.list-top; height: 34px;
+            text: root.tasks ? (root.tasks-total == 0 ? "В заметке нет задач"
+                : root.open-only && root.tasks-done == root.tasks-total ? "Все задачи выполнены" : "Задачи не найдены")
+                : filter.text == "" ? "В заметке нет заголовков" : "Заголовки не найдены";
+            vertical-alignment: center; color: Theme.muted; font-size: 13px; overflow: elide;
+        }
+        if !root.by-line : HorizontalLayout {
+            x: 14px; y: parent.height - 38px; width: parent.width - 24px; height: 32px;
+            spacing: 6px; cross-axis-alignment: center;
+            Text {
+                text: root.tasks && !root.narrow ? "↑ ↓   Выбор      Enter   Перейти      Ctrl+Пробел   Фильтр"
+                    : root.narrow && root.folded > 0 ? "↑ ↓   Enter" : root.narrow || root.folded > 0
+                    ? "↑ ↓   Выбор     Enter   Перейти" : "↑ ↓   Выбор      Enter   Перейти      Ctrl+G   Строка";
+                font-size: 12px; color: Theme.muted; min-width: 0px; horizontal-stretch: 1; overflow: elide;
+            }
+            if !root.tasks && root.folded > 0 : Tool {
+                text: "Раскрыть всё"; active: true;
+                accessible-label: "Раскрыть все свёрнутые разделы (" + root.folded + ")";
+                clicked => { root.action("nav-expand-all",0,""); }
+            }
+        }
+        if root.by-line : HorizontalLayout {
+            x: 14px; y: 95px; width: parent.width - 28px; height: 32px;
+            spacing: 5px; cross-axis-alignment: center;
+            Text {
+                text: "От 1 до " + root.total; color: !root.possible && filter.text != "" ? Theme.error : Theme.muted;
+                font-size: 13px; horizontal-stretch: 1; min-width: 0px; overflow: elide;
+            }
+            Button { text: "Перейти"; primary: true; enabled: root.possible; clicked => { root.choose(0); } }
+        }
+    }
+}

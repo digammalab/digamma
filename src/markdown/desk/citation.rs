@@ -2,21 +2,26 @@
 use super::*;
 use crate::{
     DocumentSession,
+    document_reader::TextRect,
     text_selection::{Anchor, Span},
 };
 use std::ops::Range;
 
+pub(super) const MAX_QUOTE_BYTES: usize = 64 * 1024;
+const LAYOUT_WAIT: Duration = Duration::from_secs(12);
+
 pub(crate) struct Target {
     page: usize,
     range: Option<(Range<usize>, String)>,
+    region: Option<TextRect>,
     started: Option<Instant>,
 }
 
-fn digest(text: &str) -> String {
+pub(super) fn digest(text: &str) -> String {
     paperflow_edit::hex(&paperflow_edit::digest(text.as_bytes()))
 }
 
-pub(super) fn url(source: &Path, note: Option<&Path>) -> String {
+pub(in crate::markdown) fn url(source: &Path, note: Option<&Path>) -> String {
     if let Some(rel) = note.and_then(|path| folder::relative(path, source)) {
         let mut out = String::new();
         for b in rel.to_string_lossy().replace('\\', "/").bytes() {
@@ -42,32 +47,175 @@ pub(in crate::markdown) fn registered(link: &str) -> io::Result<Option<(PathBuf,
     Ok(Some((path, fragment.into())))
 }
 
+fn number(s: &str) -> Option<usize> {
+    if !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+fn parse_range(value: &str) -> Option<(Range<usize>, String)> {
+    let mut parts = value.split(',');
+    let start = number(parts.next()?)?;
+    let end = number(parts.next()?)?;
+    let hash = parts.next()?;
+    (parts.next().is_none()
+        && (1..=MAX_QUOTE_BYTES).contains(&end.checked_sub(start)?)
+        && hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then(|| (start..end, hash.to_owned()))
+}
+
+pub(super) fn area(rect: TextRect) -> String {
+    let n = |v: f32| (v * 1_000_000.).round() as u32;
+    format!(
+        "{},{},{},{}",
+        n(rect.x),
+        n(rect.y),
+        n(rect.x + rect.width),
+        n(rect.y + rect.height)
+    )
+}
+
+fn parse_area(value: &str) -> Option<TextRect> {
+    let mut fields = value.split(',');
+    let mut coord = || {
+        number(fields.next()?)
+            .filter(|&v| v <= 1_000_000)
+            .map(|v| v as f32 / 1_000_000.)
+    };
+    let (x, y, right, bottom) = (coord()?, coord()?, coord()?, coord()?);
+    if fields.next().is_some() {
+        return None;
+    }
+    TextRect::clipped(x, y, right - x, bottom - y)
+}
+
 pub(super) fn parse(fragment: &str) -> io::Result<Target> {
-    let mut fields = fragment.split('&');
+    // A bare book URL opens page one. A supplied page must be unambiguous.
+    let mut fields = if fragment.is_empty() {
+        "page=1"
+    } else {
+        fragment
+    }
+    .split('&');
+    let invalid = || io::Error::other("Некорректная страница книги");
     let page = fields
         .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("page=1")
-        .strip_prefix("page=")
-        .and_then(|s| s.parse::<usize>().ok())
+        .and_then(|s| s.strip_prefix("page="))
+        .and_then(number)
         .and_then(|n| n.checked_sub(1))
-        .ok_or_else(|| io::Error::other("Некорректная страница книги"))?;
-    let range = fields.find_map(|field| {
-        let mut parts = field.strip_prefix("dg=")?.split(',');
-        let start = parts.next()?.parse::<usize>().ok()?;
-        let end = parts.next()?.parse::<usize>().ok()?;
-        let hash = parts.next()?;
-        (start < end && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| (start..end, hash.to_owned()))
-    });
+        .ok_or_else(invalid)?;
+    let mut range = None;
+    let mut seen_dg = false;
+    let mut region = None;
+    let mut seen_box = false;
+    for field in fields {
+        let (key, value) = field.split_once('=').unwrap_or((field, ""));
+        match key {
+            "page" => return Err(invalid()),
+            "box" if seen_box => region = None,
+            "box" => {
+                seen_box = true;
+                region = parse_area(value);
+            }
+            // Even a malformed first dg makes a second one ambiguous.
+            "dg" if seen_dg => range = None,
+            "dg" => {
+                seen_dg = true;
+                range = parse_range(value);
+            }
+            _ => {}
+        }
+    }
     Ok(Target {
         page,
-        range,
+        range: if seen_box && region.is_none() {
+            None
+        } else {
+            range
+        },
+        region,
         started: None,
     })
 }
 
+pub(super) fn label(source: &Path) -> String {
+    file_name(source).replace(['[', ']', '\\'], " ")
+}
+
+/// The parser supplies whole inline links, never examples in code or YAML.
+/// Only the URL before '#' belongs to the move, including for the original link.
+pub(super) fn rebase_quotes(
+    text: &mut String,
+    source: &Path,
+    old: &str,
+    new: &str,
+    links: impl Iterator<Item = Range<usize>>,
+) -> bool {
+    let prefix = format!("[{}, с. ", label(source));
+    let original_title = format!("[Открыть {}", mdtt::book_type(source));
+    let line_start = |s: &str| s.is_empty() || s.ends_with('\n');
+    let mut ranges = Vec::new();
+    for link in links {
+        let Some((title, url)) = text[link.clone()]
+            .strip_suffix(')')
+            .and_then(|s| s.split_once("]("))
+        else {
+            continue;
+        };
+        let before = &text[..link.start];
+        let original = title == original_title
+            && url == old
+            && before
+                .strip_suffix("**Оригинал** · ")
+                .is_some_and(line_start);
+        if !original {
+            // Navigation tolerates extra fields. A customized link is not
+            // the exact page anchor emitted by quote(), so leave it alone.
+            let Some((page, dg)) = url
+                .strip_prefix(old)
+                .and_then(|s| s.strip_prefix("#page="))
+                .and_then(|s| s.split_once("&dg="))
+            else {
+                continue;
+            };
+            if !line_start(before)
+                || title.strip_prefix(&prefix) != Some(page)
+                || number(page).is_none_or(|n| n == 0)
+                || !match dg.split_once("&box=") {
+                    Some((range, rect)) => {
+                        parse_range(range).is_some() && parse_area(rect).is_some()
+                    }
+                    None => parse_range(dg).is_some(),
+                }
+                || text[link.end..]
+                    .lines()
+                    .next()
+                    .is_some_and(|s| !s.trim().is_empty())
+            {
+                continue;
+            }
+        }
+        let start = link.start + title.len() + "](".len();
+        ranges.push(start..start + old.len());
+    }
+    // Work backwards so earlier offsets still refer to the unmodified input.
+    for r in ranges.iter().rev() {
+        text.replace_range(r.clone(), new);
+    }
+    !ranges.is_empty()
+}
+
 pub(super) fn quote(s: &DocumentSession, note: Option<&Path>) -> Result<String, String> {
+    quote_from(s, note, &collection::managed(&s.resolved_path))
+}
+
+pub(super) fn quote_from(
+    s: &DocumentSession,
+    note: Option<&Path>,
+    source: &Path,
+) -> Result<String, String> {
     if s.count == 0 {
         return Err("Дождитесь открытия книги".into());
     }
@@ -90,8 +238,11 @@ pub(super) fn quote(s: &DocumentSession, note: Option<&Path>) -> Result<String, 
             .get(r.clone())
             .filter(|v| !v.trim().is_empty())
             .ok_or("Выделите текст повторно")?;
-        if value.len() > 65536 {
+        if value.len() > MAX_QUOTE_BYTES {
             return Err("Выделите фрагмент до 64 КиБ".into());
+        }
+        if span.start.page >= s.count {
+            return Err("Страница выделения отсутствует".into());
         }
         page = span.start.page + 1;
         target = format!("&dg={},{},{}", r.start, r.end, digest(value));
@@ -107,8 +258,8 @@ pub(super) fn quote(s: &DocumentSession, note: Option<&Path>) -> Result<String, 
         }
         text.push('\n');
     }
-    let link = url(&s.resolved_path, note);
-    let label = file_name(&s.resolved_path).replace(['[', ']', '\\'], " ");
+    let link = url(source, note);
+    let label = label(source);
     Ok(format!(
         "{text}[{label}, с. {page}]({link}#page={page}{target})\n"
     ))
@@ -126,7 +277,18 @@ pub(in crate::markdown) fn follow(
         return Err(io::Error::other("Локальная книга не найдена"));
     }
     let target = parse(fragment)?;
-    crate::open_path(ui, tabs, tx, visible, path);
+    // Keep local DjVu marks in the originating tab. For PDFs, follow the
+    // actual library path even if a previous attempt to adopt it failed.
+    let origin = tabs
+        .borrow()
+        .active()
+        .filter(|s| {
+            s.side_note.is_some()
+                && s.format == Some(crate::DocumentFormat::Djvu)
+                && collection::managed(&s.resolved_path) == path
+        })
+        .map(|s| s.path.clone());
+    crate::open_path(ui, tabs, tx, visible, origin.unwrap_or(path));
     if let Some(s) = tabs.borrow_mut().active_mut() {
         if s.count > 0 {
             crate::navigation::record(s, ui);
@@ -139,10 +301,16 @@ pub(in crate::markdown) fn follow(
 }
 
 pub(crate) fn restore(ui: &AppWindow, s: &mut DocumentSession) {
+    if s.citation.is_some() {
+        restore_at(ui, s, Instant::now());
+    }
+}
+
+fn restore_at(ui: &AppWindow, s: &mut DocumentSession, now: Instant) {
     let Some(target) = s.citation.as_mut() else {
         return;
     };
-    if s.open_error.is_some() {
+    if s.open_error.is_some() || s.selection.drag.is_some() || s.selection.selected.is_some() {
         s.citation = None;
         return;
     }
@@ -157,7 +325,7 @@ pub(crate) fn restore(ui: &AppWindow, s: &mut DocumentSession) {
         return;
     }
     let Some(started) = target.started else {
-        target.started = Some(Instant::now());
+        target.started = Some(now);
         s.jump_to = Some(page);
         s.jump_rect = None;
         if target.range.is_none() {
@@ -165,27 +333,33 @@ pub(crate) fn restore(ui: &AppWindow, s: &mut DocumentSession) {
         }
         return;
     };
-    if s.selection.drag.is_some() || s.selection.selected.is_some() {
-        s.citation = None;
+    let expired = now.saturating_duration_since(started) >= LAYOUT_WAIT;
+    if !expired && !s.selection.layouts.contains_key(&page) {
         return;
     }
-    if !s.selection.layouts.contains_key(&page) && started.elapsed() < Duration::from_secs(12) {
-        return;
-    }
+    let region = target.region;
     let Some((range, hash)) = s.citation.take().and_then(|v| v.range) else {
         return;
     };
-    if let Some(Ok(Some(layout))) = s.selection.layouts.get(&page)
+    if !expired
+        && let Some(Ok(Some(layout))) = s.selection.layouts.get(&page)
         && layout
             .text
             .get(range.clone())
-            .is_some_and(|text| digest(text) == hash)
+            .is_some_and(|text| digest(text).eq_ignore_ascii_case(&hash))
     {
-        let anchor = Anchor { page, range };
-        s.selection.selected = Some(Span::between(&anchor, &anchor));
-        s.jump_rect = s.selection.rects(page).first().copied();
+        if let Some(rect) = region {
+            s.selection.cited_area = Some((page, rect));
+            s.jump_rect = Some(rect);
+        } else {
+            let anchor = Anchor { page, range };
+            s.selection.selected = Some(Span::between(&anchor, &anchor));
+            s.jump_rect = s.selection.rects(page).first().copied();
+        }
         s.jump_to = Some(page);
         s.selection.message = format!("Цитата · с. {}", page + 1);
+    } else if expired {
+        s.selection.message = "Не удалось дождаться текста страницы".into();
     } else {
         s.selection.message = "Точный фрагмент не найден · текст мог измениться".into();
     }

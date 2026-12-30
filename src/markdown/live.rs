@@ -4,10 +4,89 @@ use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone)]
 pub(super) struct Snapshot {
+    pub(super) task: bool,
+    pairs: pairs::Tracker,
+    // A compact entry contains only the replaced text. Its neighbours
+    // are byte counts from the next (newer) entry of this stack.
+    keep: Option<(usize, usize)>,
     text: slint::SharedString,
     row: i32,
     col: i32,
     caret: i32,
+    source: Option<i32>,
+}
+
+impl Snapshot {
+    // Share small notes directly. For large ones compare equal blocks using
+    // slice equality so typing late in a note does not scan byte by byte.
+    fn compact(&mut self, next: &str) {
+        const CHUNK: usize = 4096;
+        let old = self.text.as_str();
+        if old.len() < 48 * 1024 {
+            return;
+        }
+        let start = old
+            .as_bytes()
+            .as_chunks::<CHUNK>()
+            .0
+            .iter()
+            .zip(next.as_bytes().as_chunks::<CHUNK>().0)
+            .take_while(|(a, b)| a == b)
+            .count()
+            * CHUNK;
+        let common = old.as_bytes()[start..]
+            .iter()
+            .zip(&next.as_bytes()[start..])
+            .take_while(|(a, b)| a == b)
+            .count();
+        let prefix = old.floor_char_boundary(start + common);
+        let a = &old.as_bytes()[prefix..];
+        let b = &next.as_bytes()[prefix..];
+        let end = a
+            .rchunks_exact(CHUNK)
+            .zip(b.rchunks_exact(CHUNK))
+            .take_while(|(x, y)| x == y)
+            .count()
+            * CHUNK;
+        let tail = a[..a.len() - end]
+            .iter()
+            .rev()
+            .zip(b[..b.len() - end].iter().rev())
+            .take_while(|(x, y)| x == y)
+            .count();
+        let until = old.ceil_char_boundary(old.len() - end - tail);
+        let suffix = old.len() - until;
+        if prefix + suffix >= CHUNK {
+            self.keep = Some((prefix, suffix));
+            self.text = old[prefix..until].into();
+        }
+    }
+
+    fn push(stack: &mut Vec<Self>, new: Self) {
+        if let Some(last) = stack.last_mut() {
+            last.compact(&new.text);
+        }
+        stack.push(new);
+        let mut size = stack.iter().map(|s| s.text.len()).sum::<usize>();
+        while stack.len() > 150 || (stack.len() > 1 && size > 8 * 1024 * 1024) {
+            size -= stack.remove(0).text.len();
+        }
+    }
+
+    // Only the head must be self-contained. Materialize its predecessor
+    // before removing the reference, even if a new edit will clear redo.
+    fn pop(stack: &mut Vec<Self>) -> Option<Self> {
+        let head = stack.pop()?;
+        if let Some(last) = stack.last_mut()
+            && let Some((prefix, suffix)) = last.keep.take()
+        {
+            let mut restored = slint::SharedString::from(&head.text[..prefix]);
+            restored.push_str(&last.text);
+            restored.push_str(&head.text[head.text.len() - suffix..]);
+            last.text = restored;
+        }
+        Some(head)
+    }
 }
 
 fn boundary(s: &str, n: i32) -> usize {
@@ -27,80 +106,232 @@ fn escaped_pipes(text: &str) -> String {
     result
 }
 
-fn next_prefix(raw: &str) -> String {
-    let tail = raw.trim_start();
-    let indent = &raw[..raw.len() - tail.len()];
-    for mark in ["- ", "* ", "+ ", "> "] {
-        if let Some(rest) = tail.strip_prefix(mark) {
-            let check = if ["[ ] ", "[x] ", "[X] "].iter().any(|p| rest.starts_with(p)) {
-                "[ ] "
-            } else {
-                ""
-            };
-            return format!("{indent}{mark}{check}");
+impl State {
+    pub(super) fn remember_position(&mut self, mode: &str, row: i32, col: i32, caret: i32) {
+        match mode {
+            "find-anchor" if self.view.editing => self.finder.anchor = Some((row, col, caret)),
+            "reading" if !self.view.editing && row >= 0 && row <= col => {
+                self.reading_rows = Some(row..=col);
+            }
+            "source" if self.view.source => self.view.source_caret = caret,
+            "live"
+                if self.view.editing
+                    && !self.view.source
+                    && !self.view.marked
+                    && (self.view.row, self.view.col) == (row, col) =>
+            {
+                self.view.caret = caret;
+            }
+            _ => {}
         }
     }
-    if let Some((n, _)) = tail.split_once(". ")
-        && let Ok(i) = n.parse::<u32>()
-    {
-        return format!("{indent}{}. ", i.saturating_add(1));
-    }
-    indent.into()
-}
 
-impl State {
+    pub(super) fn source_position(&self) -> i32 {
+        let row = self.view.row as usize;
+        let Some(&start) = self.starts.get(row) else {
+            return 0;
+        };
+        let Some(cell) = self
+            .view
+            .blocks
+            .row_data(row)
+            .and_then(|b| b.cells.row_data(self.view.col as usize))
+        else {
+            return start as i32;
+        };
+        (start + cell.start as usize + boundary(&cell.raw, self.view.caret)) as i32
+    }
+
+    // Source mode has a single UTF-8 byte offset. Resolve the physical line
+    // and table cell only after any pending reparse has completed.
+    pub(super) fn leave_source(&mut self) {
+        self.source_run = None;
+        let at = boundary(&self.text, self.view.source_caret);
+        let row = self
+            .starts
+            .partition_point(|&start| start <= at)
+            .saturating_sub(1);
+        let offset = (at - self.starts[row]) as i32;
+        let (col, caret) = self
+            .view
+            .blocks
+            .row_data(row)
+            .and_then(|b| {
+                b.cells
+                    .iter()
+                    .enumerate()
+                    .find(|(_, cell)| cell.start + cell.bytes >= offset)
+                    .map(|(col, cell)| (col as i32, (offset - cell.start).max(0)))
+            })
+            .unwrap_or((i32::MAX, i32::MAX));
+        self.view.source = false;
+        self.focus(row as i32, col, caret);
+    }
+
+    pub(super) fn toggle_edit(&mut self) {
+        self.close_finder();
+        if self.render_at.is_some() {
+            self.render();
+        }
+        self.view.editing = !self.view.editing;
+        if self.view.source {
+            self.leave_source();
+        } else if self.view.editing
+            && let Some(rows) = self.reading_rows.take()
+            && !rows.contains(&self.view.row)
+        {
+            // The reader has scrolled away from the previous edit.
+            self.focus(*rows.start(), 0, 0);
+        } else {
+            self.focus(self.view.row, self.view.col, self.view.caret);
+        }
+    }
+
     fn snapshot(&self) -> Snapshot {
         Snapshot {
+            task: false,
+            pairs: self.pairs.clone(),
+            keep: None,
             text: self.text.clone(),
             row: self.view.row,
             col: self.view.col,
             caret: self.view.caret,
+            source: self.view.source.then_some(self.view.source_caret),
         }
     }
-    fn checkpoint(&mut self) {
+    pub(super) fn checkpoint(&mut self) {
         self.redo.clear();
-        let limit = (8 * 1024 * 1024 / self.text.len().max(1)).clamp(1, 150);
-        while self.undo.len() >= limit {
-            self.undo.remove(0);
-        }
-        self.undo.push(self.snapshot());
+        let current = self.snapshot();
+        Snapshot::push(&mut self.undo, current);
     }
-    fn history(&mut self, undo: bool) {
-        let now = self.snapshot();
-        let entry = if undo {
-            self.undo.pop().inspect(|_| self.redo.push(now))
+    pub(super) fn source_input(&mut self, text: slint::SharedString, now: Instant) {
+        if self.text == text {
+            return;
+        }
+        let common = self
+            .text
+            .bytes()
+            .zip(text.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let at = self.text.floor_char_boundary(common);
+        let added = text.len().saturating_sub(self.text.len());
+        let next = at + added;
+        // Group contiguous typing, never an arbitrary paste or a mode change.
+        let single = added > 0
+            && added <= 4
+            && text.is_char_boundary(next)
+            && text[at..next].chars().count() == 1
+            && !text[at..next].contains(['\r', '\n'])
+            && self.text[at..] == text[next..];
+        if !single
+            || !self
+                .source_run
+                .is_some_and(|(until, end)| now < until && end == at)
+        {
+            self.checkpoint();
+            if self.view.source
+                && let Some(s) = self.undo.last_mut()
+            {
+                s.source = Some(at as i32);
+            }
+        }
+        self.change(text);
+        if single {
+            self.source_run = Some((now + Duration::from_millis(650), next));
+        }
+    }
+    fn history(&mut self, undo: bool, tasks_only: bool) {
+        let task = (if undo {
+            self.undo.last()
         } else {
-            self.redo.pop().inspect(|_| self.undo.push(now))
+            self.redo.last()
+        })
+        .is_some_and(|s| s.task);
+        // Reading allows changes to task markers only. Do not silently undo
+        // edits made before leaving the editor.
+        if tasks_only && !task {
+            return;
+        }
+        let mut now = self.snapshot();
+        now.task = task;
+        let entry = if undo {
+            Snapshot::pop(&mut self.undo).inspect(|_| Snapshot::push(&mut self.redo, now))
+        } else {
+            Snapshot::pop(&mut self.redo).inspect(|_| Snapshot::push(&mut self.undo, now))
         };
         if let Some(old) = entry {
             self.change(old.text);
+            self.pairs = old.pairs;
             self.render();
-            self.focus(old.row, old.col, old.caret);
+            if self.view.source {
+                self.focus(old.row, old.col, old.caret);
+                self.view.source_caret = old.source.unwrap_or_else(|| self.source_position());
+                self.view.nav_jump = self.view.nav_jump.wrapping_add(1);
+            } else if let Some(pos) = old.source {
+                self.view.source_caret = pos;
+                self.leave_source();
+            } else {
+                self.focus(old.row, old.col, old.caret);
+            }
         }
     }
     pub(super) fn focus(&mut self, row: i32, col: i32, caret: i32) {
+        self.finder.anchor = None;
         self.dismiss();
         self.view.precise = false;
         self.view.marked = false;
         self.view.range_text = Default::default();
-        self.view.row = row.clamp(0, self.view.blocks.row_count() as i32 - 1);
-        self.unfold(self.view.row as usize);
-        let b = self.view.blocks.row_data(self.view.row as usize).unwrap();
-        self.view.col = col.clamp(0, b.cells.row_count() as i32 - 1);
-        let cell = b.cells.row_data(self.view.col as usize).unwrap();
-        self.view.caret = boundary(&cell.raw, caret) as i32;
+        self.view.row = 0;
+        self.view.col = 0;
+        self.view.caret = 0;
+        if let Some(last) = self.view.blocks.row_count().checked_sub(1) {
+            let r = (row.max(0) as usize).min(last);
+            self.view.row = r as i32;
+            self.unfold(r);
+            if let Some(b) = self.view.blocks.row_data(r)
+                && let Some(last) = b.cells.row_count().checked_sub(1)
+            {
+                let c = (col.max(0) as usize).min(last);
+                if let Some(cell) = b.cells.row_data(c) {
+                    self.view.col = c as i32;
+                    self.view.caret = boundary(&cell.raw, caret) as i32;
+                }
+            }
+        }
         self.view.anchor = self.view.caret;
         self.view.serial = self.view.serial.wrapping_add(1);
     }
     pub(super) fn splice(&mut self, range: std::ops::Range<usize>, replacement: &str) {
+        if self.replace_source(range, replacement, None) {
+            self.render();
+        }
+    }
+
+    fn replace_source(
+        &mut self,
+        range: std::ops::Range<usize>,
+        replacement: &str,
+        typed_to: Option<usize>,
+    ) -> bool {
         if &self.text[range.clone()] == replacement {
-            return;
+            return false;
         }
         self.checkpoint();
-        let mut s = self.text.to_string();
-        s.replace_range(range, replacement);
-        self.change(s.into());
-        self.render();
+        let mut pairs = std::mem::take(&mut self.pairs);
+        pairs.rebase(
+            range.start,
+            &self.text[range.clone()],
+            replacement,
+            typed_to,
+        );
+        let mut text = String::with_capacity(self.text.len() - range.len() + replacement.len());
+        text.push_str(&self.text[..range.start]);
+        text.push_str(replacement);
+        text.push_str(&self.text[range.end..]);
+        self.change(text.into());
+        self.pairs = pairs;
+        true
     }
     // Refresh just the active line on each key. The debounced full parse reconciles
     // context such as a new fence, a setext heading or a newly completed table.
@@ -109,6 +340,7 @@ impl State {
         if b.raw == value {
             return;
         }
+        let previous_words = word_count(&b);
         // Ordinary prose cannot open or close a fence, table, math block,
         // HTML block, list, reference definition or setext underline. Never
         // discard a pending reparse from a prior structural edit.
@@ -127,13 +359,8 @@ impl State {
             && b.level == 0
             && prose(&b.raw)
             && prose(value);
-        self.checkpoint();
         let start = self.starts[r];
-        let mut text = String::with_capacity(self.text.len() - old + value.len());
-        text.push_str(&self.text[..start]);
-        text.push_str(value);
-        text.push_str(&self.text[start + old..]);
-        self.change(text.into());
+        self.replace_source(start..start + old, value, Some(self.view.caret as usize));
         if local {
             self.render_at = None;
         }
@@ -159,6 +386,7 @@ impl State {
         b.raw = value.into();
         let cells = b.cells.clone();
         render::refresh(&mut b);
+        self.view.words += word_count(&b) - previous_words;
         cells.set_row_data(0, b.cells.row_data(0).unwrap());
         b.cells = cells;
         self.view.blocks.set_row_data(r, b);
@@ -327,7 +555,7 @@ impl State {
     }
 
     // Both endpoints are byte offsets relative to their own physical line.
-    fn span(&mut self, origin: i32, a: i32, tip: i32, p: i32) {
+    pub(super) fn span(&mut self, origin: i32, a: i32, tip: i32, p: i32) {
         if self
             .view
             .blocks
@@ -412,7 +640,8 @@ impl State {
         self.span(origin, a, next, n as i32);
     }
 
-    fn mark(&mut self, origin: i32, tip: i32) {
+    pub(super) fn mark(&mut self, origin: i32, tip: i32) {
+        self.expose_selection(origin.min(tip) as usize, origin.max(tip) as usize);
         self.view.precise = false;
         self.view.first_byte = 0;
         self.view.last_byte = self.line(origin.max(tip)).len() as i32;
@@ -439,15 +668,65 @@ impl State {
         caret: i32,
     ) {
         if cmd == "mode" {
+            self.close_finder();
             if self.render_at.is_some() {
                 self.render();
             }
-            self.view.source = !self.view.source;
             self.view.select_all = false;
-            self.focus(self.view.row, self.view.col, self.view.caret);
+            if self.view.source {
+                self.leave_source();
+            } else {
+                self.view.source_caret = self.source_position();
+                self.view.source = true;
+                self.focus(self.view.row, self.view.col, self.view.caret);
+            }
             return;
         }
         if self.view.source {
+            if matches!(cmd, "undo" | "redo") {
+                self.history(cmd == "undo", false);
+            }
+            return;
+        }
+        if cmd == "fenced-code" {
+            self.insert_code(row, anchor, caret);
+            return;
+        }
+        if cmd == "code-language" {
+            self.select_language(row);
+            return;
+        }
+        if matches!(cmd, "code-comment" | "code-indent" | "code-outdent") {
+            self.format_code(cmd, row, caret);
+            return;
+        }
+        if cmd == "code-exit" {
+            self.exit_code(row);
+            return;
+        }
+        // History belongs to the document, even when no cell can take focus.
+        if matches!(cmd, "undo" | "redo" | "task-undo" | "task-redo") {
+            self.history(
+                matches!(cmd, "undo" | "task-undo"),
+                cmd.starts_with("task-"),
+            );
+            return;
+        }
+        if matches!(
+            cmd,
+            "task-toggle" | "line-copy" | "line-up" | "line-down" | "enter"
+        ) && self.render_at.is_some()
+        {
+            self.render();
+        }
+        if cmd == "task-toggle" {
+            self.toggle_task(row);
+            return;
+        }
+        if matches!(cmd, "line-copy" | "line-up" | "line-down") {
+            if !self.view.marked && self.view.editing {
+                self.move_line(cmd, row, caret);
+            }
             return;
         }
         if matches!(
@@ -585,10 +864,6 @@ impl State {
             let start = self.starts[lo] + first as usize;
             let end = self.starts[hi] + last as usize;
             match cmd {
-                "undo" | "redo" => {
-                    self.history(cmd == "undo");
-                    return;
-                }
                 "collapse" | "previous" | "next" => {
                     let back = cmd != "next";
                     self.focus(
@@ -678,7 +953,6 @@ impl State {
         let right = boundary(&cell.raw, anchor.max(caret));
         let offset = start + cell.start as usize;
         match cmd {
-            "undo" | "redo" => self.history(cmd == "undo"),
             "edit" => {
                 if !b.table && !value.contains(['\n', '\r']) {
                     self.type_line(r, b, value);
@@ -700,7 +974,13 @@ impl State {
                 } else {
                     format!("{}{text} |", cell.prefix)
                 };
-                self.splice(offset..offset + cell.raw.len(), &replacement);
+                if self.replace_source(
+                    offset..offset + cell.raw.len(),
+                    &replacement,
+                    cell.prefix.is_empty().then_some(before.len()),
+                ) {
+                    self.render();
+                }
                 let dest = row + before.matches('\n').count() as i32;
                 let pos = before.rsplit('\n').next().unwrap().len() as i32;
                 let updated = self
@@ -743,24 +1023,15 @@ impl State {
             "tab" | "backtab" | "enter" if b.table => {
                 self.table_move(r, c, cmd != "backtab", cmd == "enter")
             }
-            "enter" => {
-                let prefix = if b.code {
-                    String::new()
-                } else {
-                    next_prefix(&b.raw[..left])
-                };
-                if !prefix.trim().is_empty() && prefix.trim_end() == b.raw.trim_end() {
-                    self.splice(start..end, "");
-                    self.focus(row, 0, 0);
-                } else {
-                    self.splice(start + left..start + right, &format!("\n{prefix}"));
-                    self.focus(row + 1, 0, prefix.len() as i32);
-                }
+            "enter" if b.code => self.code_enter(row, &b, left, right),
+            "tab" | "backtab" if b.code && !b.fence => {
+                self.code_tab(row, &b, left, right, cmd == "backtab")
             }
+            "enter" => self.enter_item(row, &b, left, right),
             "up" | "down" => {
                 let step = if cmd == "down" { 1 } else { -1 };
                 let mut target = row + step;
-                // Arrow keys pass over a collapsed callout without opening it.
+                // Arrow keys pass over folded text without opening it.
                 while self
                     .view
                     .blocks
@@ -769,20 +1040,31 @@ impl State {
                 {
                     target += step
                 }
-                if let Some(other) = self.view.blocks.row_data(target as usize) {
+                if let Some(other) = self.view.blocks.row_data(target as usize)
+                    && let Some(dest_cell) =
+                        other.cells.row_data(c).or_else(|| other.cells.row_data(0))
+                {
                     let chars = cell.raw[..left].chars().count();
-                    let raw = other
-                        .cells
-                        .row_data(c)
-                        .or_else(|| other.cells.row_data(0))
-                        .unwrap()
-                        .raw;
+                    let raw = dest_cell.raw;
                     let dest = raw.char_indices().nth(chars).map_or(raw.len(), |(i, _)| i);
                     self.focus(target, col, dest as i32)
                 }
             }
             "back" | "left" if r > 0 => {
                 let prev = self.view.blocks.row_data(r - 1).unwrap();
+                if prev.hidden && !b.table {
+                    if cmd == "back" {
+                        // The first deletion reveals what would be joined.
+                        self.unfold(r - 1);
+                        self.focus(row, col, caret);
+                    } else if let Some(dest) = (0..r)
+                        .rev()
+                        .find(|&i| self.view.blocks.row_data(i).is_some_and(|b| !b.hidden))
+                    {
+                        self.focus(dest as i32, i32::MAX, i32::MAX);
+                    }
+                    return;
+                }
                 if cmd == "back" && !b.table && !prev.table && !prev.divider {
                     self.splice(start - 1..start, "");
                     self.focus(row - 1, 0, prev.raw.len() as i32)
@@ -794,6 +1076,17 @@ impl State {
             }
             "delete" | "right" if r + 1 < self.view.blocks.row_count() => {
                 let next = self.view.blocks.row_data(r + 1).unwrap();
+                if next.hidden && !b.table {
+                    if cmd == "delete" {
+                        self.unfold(r + 1);
+                        self.focus(row, col, caret);
+                    } else if let Some(dest) = (r + 1..self.view.blocks.row_count())
+                        .find(|&i| self.view.blocks.row_data(i).is_some_and(|b| !b.hidden))
+                    {
+                        self.focus(dest as i32, 0, 0);
+                    }
+                    return;
+                }
                 if cmd == "delete" && !b.table && !next.table && !next.divider {
                     self.splice(end..end + 1, "");
                     self.focus(row, 0, caret)

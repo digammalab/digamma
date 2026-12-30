@@ -1,8 +1,10 @@
 //! Publish only fully written, synced and validated bytes, without replacing a
 //! directory entry. No native handles, dialogs or session mutation live here.
 use crate::{Error, Result, checkpoint, require};
+#[cfg(any(not(windows), test))]
+use std::fs;
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -55,7 +57,8 @@ pub(crate) struct Published {
 struct Temporary {
     file: Option<File>,
     path: PathBuf,
-    cleaned: bool,
+    #[cfg(windows)]
+    delete_pending: bool,
 }
 impl Temporary {
     fn create(parent: &Path) -> Result<Self> {
@@ -80,9 +83,14 @@ impl Temporary {
             match options.open(&path) {
                 Ok(file) => {
                     return Ok(Self {
+                        // Only the creator knows that this object is disposable.
+                        // Never infer ownership from a name, age or recycled PID.
+                        // Providers without disposition support can still publish.
+                        #[cfg(windows)]
+                        delete_pending: crate::publish_windows::delete_on_close(&file, true)
+                            .is_ok(),
                         file: Some(file),
                         path,
-                        cleaned: false,
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -92,15 +100,23 @@ impl Temporary {
         Err(Error::new("save_temporary_collision"))
     }
     fn cleanup(&mut self) -> Option<PathBuf> {
-        if self.cleaned {
-            return None;
+        let file = self.file.take()?;
+        #[cfg(windows)]
+        {
+            // A failed rename can leave deletion disarmed. Reapply it before
+            // closing, never remove by path after releasing the handle.
+            crate::publish_windows::delete_on_close(&file, true)
+                .err()
+                .map(|_| self.path.clone())
         }
-        self.cleaned = true;
-        self.file.take();
-        match fs::remove_file(&self.path) {
-            Ok(()) => None,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => Some(self.path.clone()),
+        #[cfg(not(windows))]
+        {
+            drop(file);
+            match fs::remove_file(&self.path) {
+                Ok(()) => None,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => Some(self.path.clone()),
+            }
         }
     }
 }
@@ -153,6 +169,15 @@ enum Step {
     Validate,
     Publish,
     Published,
+}
+
+pub(crate) fn validation_error(error: Error) -> Error {
+    // Cancellation during validation is still before the publication point.
+    if error.code == "cancelled" {
+        error
+    } else {
+        Error::detail("save_validation_failed", error)
+    }
 }
 
 pub(crate) fn copy(
@@ -214,7 +239,11 @@ fn transaction(
     // Windows renames the exact owned handle, ReplaceIfExists=false, without
     // closing its writer/delete exclusion or requiring hard-link support.
     #[cfg(windows)]
-    let publication = crate::publish_windows::publish(temporary.file.as_ref().unwrap(), &output);
+    let publication = crate::publish_windows::publish(
+        temporary.file.as_ref().unwrap(),
+        &output,
+        temporary.delete_pending,
+    );
     #[cfg(not(windows))]
     let publication = fs::hard_link(&temporary.path, &output);
     publication.map_err(|e| {
@@ -229,12 +258,12 @@ fn transaction(
     })?;
     // Publication is the commit point. Cancellation/I/O after it must never be
     // reported as a failed save; a complete checked copy is already visible.
-    let _ = hook(Step::Published);
     #[cfg(windows)]
     {
-        temporary.cleaned = true; // Renamed by handle; old temporary name is gone.
+        // The handle now names the destination. Disarm Drop before any callback.
         temporary.file.take();
     }
+    let _ = hook(Step::Published);
     let temporary_left = temporary.cleanup();
     Ok(Published {
         output,

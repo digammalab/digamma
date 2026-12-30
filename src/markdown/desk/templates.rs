@@ -5,6 +5,7 @@ pub(super) fn expand(
     title: &str,
     selection: &str,
     paper: Option<&library::Paper>,
+    card: &str,
 ) -> (String, usize) {
     let mut out = String::new();
     let mut caret = None;
@@ -32,6 +33,7 @@ pub(super) fn expand(
             "author" => out.push_str(paper.map_or("", |p| &p.author)),
             "year" => out.push_str(paper.map_or("", |p| &p.year)),
             "doi" => out.push_str(paper.map_or("", |p| &p.doi)),
+            "mdtt" => out.push_str(card),
             _ => {
                 out.push_str("{{");
                 out.push_str(key);
@@ -86,17 +88,18 @@ fn date() -> String {
     }
 }
 
+pub(super) const ARTICLE: &str = "# {{title}}\n\nАвторы: {{author}}\nГод: {{year}}\nDOI: {{doi}}\n\n## Выводы\n{{cursor}}\n\n## Цитаты\n{{selection}}";
+
 pub(super) const BUILTINS: &[(&str, &str)] = &[
     ("Дневник", "## {{date}}\n\n{{cursor}}\n\n- [ ] "),
     (
         "Конспект",
         "# {{title}}\n\n## Основная мысль\n{{cursor}}\n\n## Цитаты\n{{selection}}\n\n## Вопросы\n- [ ] ",
     ),
-    (
-        "Статья",
-        "# {{title}}\n\nАвторы: {{author}}\nГод: {{year}}\nDOI: {{doi}}\n\n## Выводы\n{{cursor}}\n\n## Цитаты\n{{selection}}",
-    ),
+    ("Статья", ARTICLE),
     ("Совет", "> [!tip] Совет\n> {{selection}}{{cursor}}"),
+    ("МДТТ · таблица", mdtt::TABLE),
+    ("МДТТ · список", mdtt::LIST),
 ];
 
 impl State {
@@ -137,15 +140,10 @@ impl State {
             .as_ref()
             .and_then(|path| path.file_stem()?.to_str())
             .unwrap_or("Новая заметка");
-        let meta = library::desk(|d| {
-            d.papers
-                .iter()
-                .find(|(k, v)| {
-                    self.paper.as_ref() == Some(*k)
-                        || (self.file.path.is_some() && self.file.path == v.note)
-                })
-                .map(|(_, v)| v.clone())
-        });
+        let key = self.paper_key();
+        let meta = key
+            .as_ref()
+            .and_then(|k| library::desk(|d| d.papers.get(k).cloned()));
         let title = meta.as_ref().map_or(name, |v| v.title.as_str());
         let (mut value, mut caret) = match cmd {
             "append" => {
@@ -171,9 +169,24 @@ impl State {
                 let n = s.len();
                 (s, n)
             }
-            _ => expand(body, title, selection, meta.as_ref()),
+            _ => {
+                let card = if body.contains("{{mdtt}}") {
+                    mdtt::header(
+                        title,
+                        meta.as_ref(),
+                        key.as_deref().map(Path::new),
+                        self.file.path.as_deref(),
+                        range.start == 0 && range.end == self.text.len(),
+                    )
+                } else {
+                    String::new()
+                };
+                expand(body, title, selection, meta.as_ref(), &card)
+            }
         };
-        if matches!(cmd, "task" | "tip" | "bullet" | "display") {
+        if matches!(cmd, "task" | "tip" | "bullet" | "display")
+            || (cmd == "template" && body.starts_with("{{mdtt}}"))
+        {
             if range.start > 0 && !self.text[..range.start].ends_with('\n') {
                 value.insert(0, '\n');
                 caret += 1;

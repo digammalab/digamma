@@ -58,6 +58,7 @@ pub fn install(window: &AppWindow, tabs: &Rc<RefCell<TabManager>>) {
             let tabs = tabs.borrow();
             match usize::try_from(tab) {
                 Ok(index) => tabs.session_at(index),
+                Err(_) if tab == -2 => tabs.shown_note(),
                 Err(_) => tabs.active(),
             }
             .map(|session| session.path.clone())

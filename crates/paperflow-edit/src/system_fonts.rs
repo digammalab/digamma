@@ -203,7 +203,23 @@ pub(crate) fn fallbacks(
 ) -> Result<BTreeMap<char, usize>> {
     let preferred = crate::paragraph::preferred_font(source, choices)
         .ok_or_else(|| Error::new("paragraph_glyph"))?;
-    let mut order = (0..choices.len()).collect::<Vec<_>>();
+    let result = select_faces(preferred, choices.len(), needed, cancel)?;
+    if let Some(c) = needed.iter().find(|c| !result.contains_key(*c)) {
+        return Err(Error::detail(
+            "system_font_missing_glyph",
+            format!("U+{:04X}", *c as u32),
+        ));
+    }
+    Ok(result)
+}
+
+fn select_faces(
+    preferred: usize,
+    count: usize,
+    needed: &std::collections::BTreeSet<char>,
+    cancel: &AtomicBool,
+) -> Result<BTreeMap<char, usize>> {
+    let mut order = (0..count).collect::<Vec<_>>();
     let desired = &index()[preferred];
     order.sort_by_key(|&i| {
         let f = &index()[i];
@@ -243,13 +259,64 @@ pub(crate) fn fallbacks(
             }
         });
     }
-    if let Some(c) = remaining.first() {
-        return Err(Error::detail(
-            "system_font_missing_glyph",
-            format!("U+{:04X}", *c as u32),
-        ));
-    }
     Ok(result)
+}
+/// Character metrics in em units for an embedded Type 0 font in a new PDF.
+#[derive(Clone, Copy)]
+pub struct PrintGlyph {
+    pub font: lopdf::ObjectId,
+    pub id: u16,
+    pub advance: f32,
+}
+
+/// Reuse the editor's audited TrueType files, permissions, fallback order,
+/// widths and ToUnicode maps. Missing glyphs are left to the caller.
+pub fn embed_print_font(
+    doc: &mut Document,
+    family: &str,
+    bold: bool,
+    italic: bool,
+    chars: &std::collections::BTreeSet<char>,
+) -> Result<BTreeMap<char, PrintGlyph>> {
+    let preferred = index()
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, f)| {
+            (
+                !f.family.eq_ignore_ascii_case(family),
+                !matches!(f.family.as_str(), "Arial" | "DejaVu Sans"),
+                f.italic != italic,
+                f.weight.abs_diff(if bold { 700 } else { 400 }),
+            )
+        })
+        .map(|(i, _)| i)
+        .ok_or_else(|| Error::new("system_font_missing"))?;
+    let cancel = AtomicBool::new(false);
+    let mut groups = BTreeMap::<usize, String>::new();
+    let selected = select_faces(preferred, index().len(), chars, &cancel)?;
+    for (&c, &i) in &selected {
+        groups.entry(i).or_default().push(c);
+    }
+    let mut glyphs = BTreeMap::new();
+    for (i, text) in groups {
+        let (font, codes) = add_font(doc, &index()[i], &text, &cancel)?;
+        for (id, (c, width)) in codes {
+            // add_font includes the editor alphabet. Do not let an extra
+            // mapping in a fallback face take priority over the selected face.
+            if selected.get(&c) != Some(&i) {
+                continue;
+            }
+            glyphs.insert(
+                c,
+                PrintGlyph {
+                    font,
+                    id,
+                    advance: width / 1000.,
+                },
+            );
+        }
+    }
+    Ok(glyphs)
 }
 pub(crate) struct Import {
     pub resource: Vec<u8>,
@@ -267,6 +334,41 @@ pub(crate) fn embed(
         .iter()
         .find(|f| f.id == token.resource && f.hash == token.fingerprint)
         .ok_or_else(|| Error::new("system_font_stale"))?;
+    let (font, _) = add_font(doc, f, text, cancel)?;
+    let (id, _) = crate::audit::annotation_page(doc, token.page)?;
+    let original_resources = pdf::inherited(doc, id, b"Resources")?
+        .ok_or_else(|| Error::new("missing_page_resources"))?
+        .clone();
+    let mut resources = pdf::dict(doc, &original_resources)?.clone();
+    let mut fonts = pdf::opt(doc, &resources, b"Font")?
+        .map(|v| pdf::dict(doc, v).cloned())
+        .transpose()?
+        .unwrap_or_default();
+    let resource = (0..128)
+        .map(|n| format!("PFInstalled{n}").into_bytes())
+        .find(|n| !fonts.has(n))
+        .ok_or_else(|| Error::new("format_invalid_font"))?;
+    fonts.set(resource.clone(), font);
+    resources.set("Font", fonts);
+    doc.get_dictionary_mut(id)
+        .map_err(|_| Error::new("invalid_page_reference"))?
+        .set("Resources", resources);
+    let decoded = Font::parse(doc, &Object::Reference(font), cancel)?;
+    decoded.qualify(text, text, cancel)?;
+    Ok(Import {
+        resource,
+        font: decoded,
+        original_resources,
+    })
+}
+
+type Codes = BTreeMap<u16, (char, f32)>;
+fn add_font(
+    doc: &mut Document,
+    f: &Installed,
+    text: &str,
+    cancel: &AtomicBool,
+) -> Result<(lopdf::ObjectId, Codes)> {
     let data = bytes(&f.path)?;
     require(digest(&data) == f.hash, "system_font_stale")?;
     let parsed = face(&data)?;
@@ -294,8 +396,14 @@ pub(crate) fn embed(
     // Include the supported alphabet, so the embedded font remains editable
     // after reopening on a machine without the original installed font.
     for c in (32..=126)
+        .chain(0xa0..=0x24f)
+        .chain(0x386..=0x3ff)
         .chain(0x400..=0x4ff)
         .chain(0x2000..=0x2030)
+        .chain(0x2070..=0x208e)
+        .chain([0x2116])
+        .chain(0x2190..=0x21d4)
+        .chain(0x2200..=0x2265)
         .filter_map(char::from_u32)
     {
         checkpoint(cancel)?;
@@ -312,8 +420,12 @@ pub(crate) fn embed(
             codes.insert(g.0, (c, f32::from(w) * scale));
         }
     }
-    let mut cmap = String::from(
-        "begincmap /CMapName /PaperflowInstalled def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n",
+    let mut cmap = format!(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+         /CMapName /PaperflowInstalled{} def\n/CMapType 2 def\n\
+         1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+        doc.max_id,
     );
     let entries: Vec<_> = codes.iter().collect();
     for chunk in entries.chunks(100) {
@@ -328,7 +440,7 @@ pub(crate) fn embed(
         }
         cmap.push_str("endbfchar\n");
     }
-    cmap.push_str("endcmap\n");
+    cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
     let bb = parsed.global_bounding_box();
     let bbox = vec![
         Object::Real(f32::from(bb.x_min) * scale),
@@ -353,29 +465,5 @@ pub(crate) fn embed(
     let child=doc.add_object(dictionary!{"Type"=>"Font","Subtype"=>"CIDFontType2","BaseFont"=>Object::Name(f.name.as_bytes().to_vec()),"CIDSystemInfo"=>dictionary!{"Registry"=>Object::string_literal("Adobe"),"Ordering"=>Object::string_literal("Identity"),"Supplement"=>0},"FontDescriptor"=>descriptor,"CIDToGIDMap"=>"Identity","W"=>widths,"DW"=>1000});
     let unicode = doc.add_object(Stream::new(dictionary! {}, cmap.into_bytes()));
     let font=doc.add_object(dictionary!{"Type"=>"Font","Subtype"=>"Type0","BaseFont"=>Object::Name(f.name.as_bytes().to_vec()),"Encoding"=>"Identity-H","DescendantFonts"=>vec![Object::Reference(child)],"ToUnicode"=>unicode});
-    let (id, _) = crate::audit::annotation_page(doc, token.page)?;
-    let original_resources = pdf::inherited(doc, id, b"Resources")?
-        .ok_or_else(|| Error::new("missing_page_resources"))?
-        .clone();
-    let mut resources = pdf::dict(doc, &original_resources)?.clone();
-    let mut fonts = pdf::opt(doc, &resources, b"Font")?
-        .map(|v| pdf::dict(doc, v).cloned())
-        .transpose()?
-        .unwrap_or_default();
-    let resource = (0..128)
-        .map(|n| format!("PFInstalled{n}").into_bytes())
-        .find(|n| !fonts.has(n))
-        .ok_or_else(|| Error::new("format_invalid_font"))?;
-    fonts.set(resource.clone(), font);
-    resources.set("Font", fonts);
-    doc.get_dictionary_mut(id)
-        .map_err(|_| Error::new("invalid_page_reference"))?
-        .set("Resources", resources);
-    let decoded = Font::parse(doc, &Object::Reference(font), cancel)?;
-    decoded.qualify(text, text, cancel)?;
-    Ok(Import {
-        resource,
-        font: decoded,
-        original_resources,
-    })
+    Ok((font, codes))
 }

@@ -455,43 +455,38 @@ pub(crate) fn audit_document(
     doc: &Document,
     page: u32,
     expected: &str,
-    replacement: &str,
+    replacement: Option<&str>,
     cancel: &AtomicBool,
+    locate_repeat: impl FnOnce(&[Run]) -> Result<usize>,
 ) -> Result<Audit> {
     require(
-        supported_text(expected) && supported_text(replacement),
+        supported_text(expected) && replacement.is_none_or(supported_text),
         "unqualified_request_text",
     )?;
-    require(expected != replacement, "no_change")?;
-    audit_text(doc, page, expected, replacement, cancel)
-}
-/// Read-only qualification of the original text. This shares the full strict
-/// page/font audit with prepare; it never promises arbitrary replacement text.
-pub(crate) fn inspect_document(
-    doc: &Document,
-    page: u32,
-    expected: &str,
-    cancel: &AtomicBool,
-) -> Result<Audit> {
-    require(supported_text(expected), "unqualified_request_text")?;
-    audit_text(doc, page, expected, expected, cancel)
-}
-fn audit_text(
-    doc: &Document,
-    page: u32,
-    expected: &str,
-    replacement: &str,
-    cancel: &AtomicBool,
-) -> Result<Audit> {
+    require(replacement != Some(expected), "no_change")?;
     let id = edit_page(doc, page)?;
     let runs = page_runs(doc, id, cancel)?;
-    let matches = runs
-        .iter()
-        .filter(|run| run.text == expected)
-        .collect::<Vec<_>>();
-    require(matches.len() == 1, "expected_text_run_not_unique")?;
-    let target = matches[0].clone();
-    target.font.qualify(expected, replacement, cancel)?;
+    let mut matches = runs.iter().filter(|run| run.text == expected);
+    let ambiguous = || Error::new("expected_text_run_not_unique");
+    let first = matches.next().ok_or_else(ambiguous)?;
+    let target = if let Some(second) = matches.next() {
+        // Text drawn repeatedly at the same origin cannot be separated by a
+        // click, even when PDFium suppresses a duplicate in its text page.
+        if second.matrix[4..] == first.matrix[4..]
+            && matches.all(|run| run.matrix[4..] == first.matrix[4..])
+        {
+            return Err(ambiguous());
+        }
+        runs.get(locate_repeat(&runs)?)
+            .filter(|run| run.text == expected)
+            .ok_or_else(ambiguous)?
+    } else {
+        first
+    }
+    .clone();
+    target
+        .font
+        .qualify(expected, replacement.unwrap_or(expected), cancel)?;
     Ok(Audit { page, target, runs })
 }
 pub fn preflight(
@@ -508,5 +503,8 @@ pub fn preflight(
     )?;
     let doc = pdf::load(source)?;
     checkpoint(cancel)?;
-    audit_document(&doc, page, expected, replacement, cancel)
+    // Text-only callers have no independently selected object or coordinates.
+    audit_document(&doc, page, expected, Some(replacement), cancel, |_| {
+        Err(Error::new("expected_text_run_not_unique"))
+    })
 }

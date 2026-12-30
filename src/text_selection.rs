@@ -73,6 +73,8 @@ pub struct SelectionState {
     pub layouts: BTreeMap<usize, Result<Option<PageTextLayout>, String>>,
     pub pending: HashMap<usize, (u64, CancelOnDrop)>,
     pub selected: Option<Span>,
+    /// A PDF region can span noncontiguous text. Never copy intervening lines.
+    pub cited_area: Option<(usize, TextRect)>,
     pub drag: Option<Drag>,
     pub message: String,
     pub revision: u64,
@@ -111,6 +113,7 @@ impl SelectionState {
 
     pub fn clear(&mut self) {
         self.selected = None;
+        self.cited_area = None;
         self.drag = None;
         self.message.clear();
         self.cancel_copy();
@@ -217,6 +220,12 @@ impl SelectionState {
     }
 
     pub fn rects(&self, page: usize) -> Vec<TextRect> {
+        if let Some((p, rect)) = self.cited_area
+            && p == page
+            && self.selected.is_none()
+        {
+            return vec![rect];
+        }
         let Some(layout) = self
             .layouts
             .get(&page)

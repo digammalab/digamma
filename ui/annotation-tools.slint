@@ -1,17 +1,24 @@
-import { Button, Tool } from "controls.slint";
+import { Button, FloatingTools } from "controls.slint";
 import { Theme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
 
-export component AnnotationTools inherits Rectangle {
+export component AnnotationTools inherits FloatingTools {
     in property <bool> enabled;
-    in-out property <bool> expanded: true;
     in property <int> active;
     in property <color> sample;
     in-out property <bool> palette;
     callback choose(int);
-    private property <bool> compact: self.height < 548px;
-    private property <length> compact-step: clamp((self.height - 46px) / 7, 28px, 37px);
+    // The trigger is inside a repeater. Restore focus only for an explicit
+    // dismissal, never on tab changes or when the toolbar is hidden.
+    private property <int> focus-request;
+    public function focus-palette() { root.focus-request += 1; }
+    count: root.items.length;
+    group-gaps: 10px;
+    toggle => { root.hover-index = -1; root.expanded = !root.expanded; }
     private property <int> hover-index: -1;
+    private property <int> focus-index: -1;
+    private property <int> hint-index: root.hover-index >= 0 ? root.hover-index : root.focus-index;
+    private property <length> focus-top;
     private property <length> hint-top;
     private property <[{ icon: image, title: string }]> items: [
         { icon: @image-url("icons/mark-cursor.svg"), title: "Выделить текст" },
@@ -28,53 +35,52 @@ export component AnnotationTools inherits Rectangle {
         { icon: @image-url("icons/sign.svg"), title: "Подпись от руки · рисунок без сертификата" },
         { icon: @image-url("icons/sign-image.svg"), title: "Подпись из изображения · PNG или JPEG" }
     ];
-    width: self.visible ? (root.expanded ? (compact ? 92px : 54px) : 36px) : 0px;
-    private property <length> body-height: min(self.height,root.expanded ? (compact ? compact-step * 7 + 46px : 544px) : 36px);
-    Rectangle {
-        x: 0px; y: 0px; width: parent.width; height: root.body-height;
-        border-radius: 18px; border-width: 1px; border-color: Theme.line;
-        background: Theme.paper; drop-shadow-color: #152f2620; drop-shadow-blur: 10px; drop-shadow-offset-y: 3px;
-    }
-    Button {
-        x: (parent.width - self.width)/2; y: 4px; height: 28px; width: root.expanded ? 36px : 26px;
-        icon: root.expanded ? @image-url("icons/left.svg") : @image-url("icons/right.svg");
-        icon-size: 17px; flat: true; active: false; border-radius: 14px;
-        accessible-label: root.expanded ? "Свернуть панель инструментов" : "Развернуть панель инструментов";
-        clicked => { root.hover-index = -1; root.expanded = !root.expanded; }
-    }
     view := ScrollView {
         visible: root.expanded;
-        y: 34px; height: max(0px,root.body-height - self.y);
+        y: root.list-top; height: max(0px,root.height - self.y - 9px);
         horizontal-scrollbar-policy: always-off;
         vertical-scrollbar-policy: as-needed;
         content-width: self.visible-width;
-        content-height: max(self.visible-height,root.compact ? root.compact-step * 7 + 12px : 510px);
+        content-height: root.list-height;
         for item[i] in root.items : Button {
-            x: (root.compact ? mod(i,2) * 38px : 0px) + 8px;
-            y: 8px + (root.compact ? floor(i / 2) * root.compact-step : i * 38px)
+            private property <int> requested: i == 10 ? root.focus-request : 0;
+            changed requested => { if i == 10 && self.enabled { self.focus(); } }
+            x: root.column-x(i,view.visible-width);
+            y: floor(i / root.columns) * root.step
                 + (root.compact ? 0px : (i >= 5 ? 5px : 0px) + (i >= 10 ? 5px : 0px));
-            width: 36px; height: root.compact ? root.compact-step - 3px : 34px; flat: true;
+            width: 36px; height: root.step - 4px; flat: true; border-radius: 17px;
             icon: item.icon; icon-size: 20px;
             accessible-label: item.title;
             active: i == 10 ? root.palette : i == root.active;
-            enabled: root.enabled || i == 0;
+            solid: self.active && i != 10;
+            enabled: root.expanded && (root.enabled || i == 0);
             clicked => { if i == 10 {root.palette = !root.palette;} else {root.choose(i);} }
+            changed has-focus => {
+                if self.has-focus {
+                    if self.y + view.content-y < 0px { view.content-y = -self.y; }
+                    if self.y + self.height + view.content-y > view.visible-height {
+                        view.content-y = view.visible-height - self.y - self.height;
+                    }
+                    root.focus-index = i;
+                    root.focus-top = self.y + view.content-y;
+                } else if root.focus-index == i { root.focus-index = -1; }
+            }
             changed hovered => {
                 if self.hovered { root.hover-index = i; root.hint-top = self.y + view.content-y; }
                 else if root.hover-index == i { root.hover-index = -1; }
             }
             if i == 10 : Rectangle {
-                x: 23px; y: parent.height - 13px; width: 12px; height: 12px; border-radius: 6px;
+                x: 23px; y: parent.height - 13px; width: 12px; height: 12px; border-radius: 4px;
                 background: root.sample; border-width: 1.5px; border-color: Theme.paper;
             }
         }
-        if !root.compact : Rectangle { x: 12px; y: 198px; width: 28px; height: 1px; background: Theme.line; }
-        if !root.compact : Rectangle { x: 12px; y: 393px; width: 28px; height: 1px; background: Theme.line; }
+        if !root.compact : Rectangle { x: 13px; y: 190px; width: 28px; height: 1px; background: Theme.line; }
+        if !root.compact : Rectangle { x: 13px; y: 385px; width: 28px; height: 1px; background: Theme.line; }
     }
-    if root.expanded && root.hover-index >= 0 && !root.palette : Rectangle {
-        x: parent.width + 4px; y: max(0px,min(root.hint-top + 37px,parent.height - self.height));
+    if root.expanded && root.hint-index >= 0 && !root.palette : Rectangle {
+        x: parent.width + 4px; y: clamp((root.hover-index >= 0 ? root.hint-top : root.focus-top) + root.list-top,0px,max(0px,parent.height - self.height));
         width: hint.preferred-width + 20px; height: 28px; border-radius: 8px; background: Theme.hint;
-        hint := Text { text: root.items[max(0,root.hover-index)].title; color: white; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+        hint := Text { text: root.items[max(0,root.hint-index)].title; color: white; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
     }
 }
 
@@ -82,22 +88,63 @@ export component StrokePalette inherits Rectangle {
     in property <int> chosen;
     in-out property <int> thickness;
     callback pick(int);
-    background: Theme.paper; border-width: 1px; border-color: Theme.line; border-radius: 14px;
-    drop-shadow-color: #11102a26; drop-shadow-blur: 14px; drop-shadow-offset-y: 4px;
+    callback dismiss();
+    private property <[color]> colors: [#ffda57,#5ba7f5,#65c384,#f58b91,#bb91eb,#f4aa5f];
+    private property <[int]> weights: [1,2,4,6];
+    private property <int> cursor: clamp(root.chosen, 0, root.colors.length - 1);
+    background: Theme.popup; border-width: 1px; border-color: Theme.line; border-radius: Theme.radius-panel;
+    drop-shadow-color: Theme.shade; drop-shadow-blur: 18px; drop-shadow-offset-y: 5px;
     TouchArea {}
     Text { x: 14px; y: 10px; height: 20px; text: "Цвет пометки"; color: Theme.title; font-size: 13px; font-weight: 600; }
-    for swatch[i] in [#ffda57,#5ba7f5,#65c384,#f58b91,#bb91eb,#f4aa5f] : Button {
-        x: 12px + 34px * i; y: 35px; width: 32px; height: 32px; flat: true;
-        accessible-label: ["Жёлтый","Синий","Зелёный","Красный","Фиолетовый","Оранжевый"][i];
-        border-width: root.chosen == i ? 2px : 0px; border-color: Theme.accent; border-radius: 16px;
-        clicked => { root.pick(i); }
-        Rectangle { x: 5px; y: 5px; width: 22px; height: 22px; border-radius: 11px; background: swatch; }
-    }
     Text { x: 14px; y: 75px; height: 20px; text: "Толщина линии, пт"; color: Theme.title; font-size: 13px; font-weight: 600; }
-    for weight[i] in [1,2,4,6] : Button {
-        x: 12px + 51px * i; y: 101px; width: 48px; height: 34px; flat: true; active: root.thickness == weight;
-        accessible-label: "Толщина " + weight + " пт"; clicked => { root.thickness = weight; }
-        Rectangle { x: 7px; y: 17px - weight * 0.5px; width: 18px; height: weight * 1px; background: Theme.text; border-radius: 4px; }
-        Text { x: 30px; text: weight; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+    FocusScope {
+        capture-key-pressed(ev) => {
+            if ev.modifiers.control || ev.modifiers.alt { return reject; }
+            if ev.text == Key.Escape { root.dismiss(); return accept; }
+            let n = root.colors.length;
+            let m = root.weights.length;
+            if ev.text == Key.Tab || ev.text == Key.Backtab {
+                let back = ev.text == Key.Backtab || ev.modifiers.shift;
+                root.cursor = mod(root.cursor + (back ? n + m - 1 : 1), n + m);
+                return accept;
+            }
+            if ev.text == Key.LeftArrow || ev.text == Key.RightArrow {
+                let start = root.cursor < n ? 0 : n;
+                let count = root.cursor < n ? n : m;
+                root.cursor = start + mod(root.cursor - start + (ev.text == Key.LeftArrow ? count - 1 : 1), count);
+                return accept;
+            }
+            if ev.text == Key.UpArrow || ev.text == Key.DownArrow {
+                root.cursor = root.cursor < n ? n + round(root.cursor * (m - 1) / (n - 1))
+                    : round((root.cursor - n) * (n - 1) / (m - 1));
+                return accept;
+            }
+            return reject;
+        }
+        for swatch[i] in root.colors : Button {
+            private property <bool> current: root.cursor == i;
+            init => { if self.current { self.focus(); } }
+            changed current => { if self.current { self.focus(); } }
+            x: 12px + 34px * i; y: 35px; width: 32px; height: 32px; flat: true;
+            accessible-label: ["Жёлтый","Синий","Зелёный","Красный","Фиолетовый","Оранжевый"][i];
+            border-radius: 16px;
+            clicked => { root.cursor = i; root.pick(i); }
+            Rectangle {
+                x: 5px; y: 5px; width: 22px; height: 22px; border-radius: 11px; background: swatch;
+                if root.chosen == i : Image {
+                    source: @image-url("icons/md-board-check.svg"); colorize: #18251f;
+                    width: 16px; height: 16px;
+                }
+            }
+        }
+        for weight[i] in root.weights : Button {
+            private property <bool> current: root.cursor == root.colors.length + i;
+            changed current => { if self.current { self.focus(); } }
+            x: 12px + 51px * i; y: 101px; width: 48px; height: 34px; flat: true; active: root.thickness == weight;
+            accessible-label: "Толщина " + weight + " пт";
+            clicked => { root.cursor = root.colors.length + i; root.thickness = weight; }
+            Rectangle { x: 7px; y: 17px - weight * 0.5px; width: 18px; height: weight * 1px; background: Theme.text; border-radius: 4px; }
+            Text { x: 30px; text: weight; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+        }
     }
 }

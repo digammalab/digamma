@@ -12,11 +12,11 @@ export component MenuSurface inherits Rectangle {
     animate opacity { duration: 140ms; easing: ease-out; }
     in property <length> room;
     height: min(root.full-height + 2px, root.room);
-    background: Theme.paper;
+    background: Theme.popup;
     border-width: 1px;
     border-color: Theme.line;
-    border-radius: 12px;
-    drop-shadow-color: #11102a40;
+    border-radius: Theme.radius-panel;
+    drop-shadow-color: Theme.shade;
     drop-shadow-offset-y: 6px;
     drop-shadow-blur: 22px;
     callback entered();
@@ -70,8 +70,8 @@ export component MenuRow inherits Rectangle {
 
     private property <bool> lit: root.enabled && (hit.has-hover || keys.has-focus || root.open);
     height: root.detail == "" ? 36px : 46px;
-    border-radius: 8px;
-    background: !root.lit ? transparent : hit.pressed ? Theme.pressed : Theme.row;
+    border-radius: 17px;
+    background: !root.lit ? transparent : hit.pressed ? Theme.pressed : Theme.selected;
     animate background { duration: 110ms; easing: ease-out; }
     border-width: keys.has-focus ? 1px : 0px;
     border-color: Theme.accent;
@@ -87,7 +87,7 @@ export component MenuRow inherits Rectangle {
     }
     // Icon column: every label starts on the same vertical line.
     Rectangle {
-        x: 5px; y: (parent.height - self.height) / 2; width: 26px; height: 26px; border-radius: 7px;
+        x: 5px; y: (parent.height - self.height) / 2; width: 26px; height: 26px; border-radius: 13px;
         background: !root.enabled ? Theme.row : root.lit ? Theme.accent : Theme.selected;
         animate background { duration: 110ms; }
         Image {
@@ -103,13 +103,13 @@ export component MenuRow inherits Rectangle {
         height: root.detail == "" ? parent.height : 18px;
         text: root.text;
         color: root.enabled ? Theme.text : Theme.disabled;
-        font-size: 13px; font-weight: 500;
+        font-size: 14px; font-weight: 500;
         vertical-alignment: center; overflow: elide;
     }
     if root.detail != "" : Text {
         x: 40px; y: 24px; width: parent.width - 48px; height: 16px;
         text: root.detail; color: root.enabled ? Theme.muted : Theme.disabled;
-        font-size: 11px; vertical-alignment: center; overflow: elide;
+        font-size: 12px; vertical-alignment: center; overflow: elide;
     }
     if root.shortcut != "" : Text {
         x: parent.width - root.shortcut-width - 10px; width: root.shortcut-width; height: parent.height;
@@ -140,8 +140,8 @@ component LanguageChoice inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
     horizontal-stretch: 1;
-    border-radius: 6px;
-    background: root.selected ? Theme.paper : hit.has-hover && root.enabled ? Theme.hover : transparent;
+    border-radius: 13px;
+    background: root.selected ? Theme.selected : hit.has-hover && root.enabled ? Theme.hover : transparent;
     border-width: root.selected || keys.has-focus ? 1px : 0px;
     border-color: keys.has-focus ? Theme.accent : Theme.line;
     animate background { duration: 120ms; }
@@ -177,7 +177,8 @@ export component ContextMenu inherits Rectangle {
     in property <bool> djvu;
     in property <bool> registered;
     in property <bool> multi-page;
-    private property <bool> library: !root.djvu && root.can-select;
+    private property <bool> library: root.can-select;
+    private property <bool> quote-selection: root.can-copy && !root.multi-page;
     in property <bool> has-ocr;
     in property <bool> page-ocr;
     in property <bool> ocr-busy;
@@ -214,7 +215,7 @@ export component ContextMenu inherits Rectangle {
 
     card := MenuSurface {
         visible: root.confirm == 0;
-        width: min(268px, parent.width - 8px);
+        width: min(282px, parent.width - 8px);
         full-height: (root.can-select ? 282px : 246px) + (root.library ? 36px : 0px);
         room: parent.height - 8px;
         x: max(4px, min(root.at-x, parent.width - self.width - 4px));
@@ -247,7 +248,7 @@ export component ContextMenu inherits Rectangle {
         }
         MenuSeparator { }
         if root.library : MenuRow {
-            text: "Библиотека"; icon: @image-url("icons/menu-backlinks.svg");
+            text: "Библиотека"; icon: @image-url("icons/md-library.svg");
             submenu: true; open: root.sub == 3;
             entered => { root.want(3); } clicked => { root.open(3); } back => { root.sub = 0; }
         }
@@ -263,8 +264,8 @@ export component ContextMenu inherits Rectangle {
         property <bool> fits-right: card.x + card.width + 4px + self.width <= parent.width;
         property <bool> fits-left: card.x >= self.width + 4px;
         property <length> anchor: root.sub == 1 ? 123px : root.library && root.sub == 2 ? 276px : root.can-select ? 240px : 204px;
-        width: min(root.sub == 2 ? 256px : 318px, parent.width - 8px);
-        full-height: root.sub == 1 ? 179px + (root.djvu ? 101px : 0px) + (root.has-ocr ? 45px : 0px) + (root.page-ocr ? 36px : 0px) : root.sub == 3 ? 156px : 110px;
+        width: min(root.sub == 2 ? 264px : 336px, parent.width - 8px);
+        full-height: root.sub == 1 ? 179px + (root.djvu ? 101px : 0px) + (root.has-ocr ? 45px : 0px) + (root.page-ocr ? 36px : 0px) : root.sub == 3 ? (root.quote-selection ? 202px : 156px) : 110px;
         room: parent.height - 8px;
         x: self.fits-right ? card.x + card.width + 4px
             : self.fits-left ? card.x - self.width - 4px
@@ -276,6 +277,12 @@ export component ContextMenu inherits Rectangle {
             back: !parent.fits-right && !parent.fits-left;
             clicked => { root.sub = 0; }
         }
+        if root.sub == 3 && root.quote-selection : MenuRow {
+            text: "Цитировать в библиотеку";
+            detail: "Сохранить цитату и открыть конспект справа";
+            icon: @image-url("icons/md-library.svg");
+            entered => { root.want(3); } clicked => { root.action(14); } back => { root.sub = 0; }
+        }
         if root.sub == 3 : MenuRow {
             text: root.can-copy ? "Цитировать в заметке…" : "Ссылка на страницу…";
             detail: root.multi-page ? "Выделите фрагмент на одной странице" : "В новую или открытую заметку";
@@ -283,19 +290,19 @@ export component ContextMenu inherits Rectangle {
             entered => { root.want(3); } clicked => { root.action(11); } back => { root.sub = 0; }
         }
         if root.sub == 3 : MenuRow {
-            text: root.registered ? "Карточка статьи…" : "Добавить текущий PDF";
+            text: root.registered ? "Карточка статьи…" : root.djvu ? "Добавить текущий DjVu" : "Добавить текущий PDF";
             icon: @image-url("icons/file.svg");
             entered => { root.want(3); } clicked => { root.action(12); } back => { root.sub = 0; }
         }
         if root.sub == 3 : MenuRow {
-            text: "Открыть библиотеку"; icon: @image-url("icons/md-folder.svg");
+            text: "Открыть библиотеку"; icon: @image-url("icons/md-library.svg");
             entered => { root.want(3); } clicked => { root.action(13); } back => { root.sub = 0; }
         }
         if root.sub == 1 : Rectangle {
             height: 40px;
             Rectangle {
                 x: 4px; y: 4px; width: parent.width - 8px; height: 32px;
-                border-radius: 8px; background: Theme.row;
+                border-radius: 17px; background: Theme.row;
                 HorizontalLayout {
                     padding: 3px; spacing: 3px;
                     LanguageChoice {

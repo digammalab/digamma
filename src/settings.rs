@@ -43,6 +43,8 @@ pub struct Preferences {
     pub md_read_size: u8,
     pub md_edit_font: String,
     pub md_edit_size: u8,
+    pub md_text_color: u8,
+    pub md_recover_drafts: bool,
     pub remember_window: bool,
     pub placement: Option<Placement>,
     pub maximized: bool,
@@ -58,6 +60,8 @@ impl Default for Preferences {
             md_read_size: 16,
             md_edit_font: String::new(),
             md_edit_size: 16,
+            md_text_color: 0,
+            md_recover_drafts: false,
             remember_window: true,
             placement: None,
             maximized: false,
@@ -68,6 +72,7 @@ impl Default for Preferences {
 impl Preferences {
     pub fn valid(&self) -> bool {
         self.accent < 4
+            && self.md_text_color < 4
             && self.tab_size < 5
             && (12..=32).contains(&self.md_edit_size)
             && (12..=32).contains(&self.md_read_size)
@@ -174,6 +179,18 @@ fn decode(bytes: &[u8]) -> Result<(u64, Preferences), Error> {
             .unwrap_or(0)
             .try_into()
             .map_err(|_| Error::Invalid)?,
+        md_recover_drafts: p
+            .get("md_recover_drafts")
+            .map(boolean)
+            .transpose()?
+            .unwrap_or(false),
+        md_text_color: p
+            .get("md_text_color")
+            .map(integer)
+            .transpose()?
+            .unwrap_or(0)
+            .try_into()
+            .map_err(|_| Error::Invalid)?,
         md_read_size: p
             .get("md_read_size")
             .map(integer)
@@ -238,7 +255,8 @@ fn encode(sequence: u64, p: &Preferences) -> Result<Vec<u8>, Error> {
     let v = p.view;
     let bytes=serde_json::to_vec_pretty(&json!({"version":1,"sequence":sequence,"preferences":{
         "dark":p.dark,"accent":p.accent,"tab_size":p.tab_size,
-        "md_read_size":p.md_read_size,
+        "md_read_size":p.md_read_size,"md_text_color":p.md_text_color,
+        "md_recover_drafts":p.md_recover_drafts,
         "md_edit_size":p.md_edit_size,
         "md_read_font":p.md_read_font,"md_edit_font":p.md_edit_font,
         "remember_window":p.remember_window,"placement":placement,"maximized":p.maximized,

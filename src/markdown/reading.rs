@@ -26,13 +26,9 @@ fn displayed(block: &NoteBlock) -> String {
 impl State {
     // The shared search cursor addresses a rendered line in a note, a page in PDF/DjVu.
     pub(crate) fn begin_find(&mut self, ui: &AppWindow, search: &mut SearchState) {
+        self.leave_planner();
         if self.view.editing {
-            if self.render_at.is_some() {
-                self.render();
-            }
-            self.view.editing = false;
-            self.view.source = false;
-            self.focus(self.view.row, self.view.col, self.view.caret);
+            self.toggle_edit();
             self.edit_find(search, search.query.clone());
         }
         search.visible = true;
@@ -53,6 +49,11 @@ impl State {
             if let Some(row) = self.view.blocks.row_data(hits[0].page) {
                 Self::mark_cells(&row, &[], 0);
             }
+        }
+        // An explicit search needs the full set of rows, including when a
+        // large note has just opened and the preview is still being prepared.
+        if self.render_at.is_some() {
+            self.render();
         }
         search.edit(query, self.view.blocks.row_count());
     }
@@ -86,6 +87,7 @@ impl State {
     }
 
     fn select_result(&mut self, hit: &crate::search::SearchHit) {
+        self.reveal_section(hit.page);
         let Some(row) = self.view.blocks.row_data(hit.page) else {
             return;
         };
@@ -237,6 +239,13 @@ impl State {
                 let s = cell.value.as_str();
                 let offset = |n: i32| s.floor_char_boundary((n.max(0) as usize).min(s.len()));
                 self.clear_read();
+                self.view.row = row;
+                self.view.col = col;
+                // A rendered heading omits its prefix. Never place the caret
+                // inside a UTF-8 sequence when richer markup changes offsets.
+                let raw = cell.raw.as_str();
+                let pos = raw.find(s).unwrap_or(0) + offset(caret);
+                self.view.caret = raw.floor_char_boundary(pos.min(raw.len())) as i32;
                 self.view.range_text =
                     s[offset(anchor.min(caret))..offset(anchor.max(caret))].into();
                 // Native TextInput already draws the single-cell selection.

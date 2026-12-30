@@ -1,4 +1,5 @@
-//! Local UI preferences, independent of reading positions and document contents.
+//! Local UI preferences and an optional folder-backed library. The profile keeps
+//! the last selected folder, never a copy of that folder's document index.
 use crate::{AppWindow, RecentFile, settings::Error, snapshot_store::Store};
 use serde_json::{Value, json};
 use slint::{ModelRc, VecModel};
@@ -6,18 +7,30 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::mpsc,
-    thread,
 };
+
+pub(crate) fn hidden(root: &Path, p: &Path) -> bool {
+    p.strip_prefix(root).map_or(true, |tail| {
+        tail.iter().any(|n| {
+            n.to_string_lossy().starts_with('.')
+                || matches!(n.to_str(), Some("target" | "node_modules"))
+        })
+    })
+}
 
 const LIMIT: usize = 32;
 const MAX_AUTHORS: usize = 128;
+mod vault;
+mod writer;
+pub(crate) use vault::{binding_warning, close_vault, open_vault, vault_root, vault_warning};
+pub(crate) use writer::{confirm_exit, retry, start};
 
 #[derive(Default, Clone, PartialEq)]
 struct Data {
     recent: Vec<String>,
     desk: DeskData,
     notes_root: Option<PathBuf>,
+    vault: Option<PathBuf>,
     colors: BTreeMap<String, usize>,
 }
 impl Data {
@@ -45,14 +58,16 @@ impl Data {
 }
 fn same_path(a: &str, b: &str) -> bool {
     if cfg!(windows) {
-        a.eq_ignore_ascii_case(b)
+        crate::win_path::display_path(Path::new(a))
+            .eq_ignore_ascii_case(&crate::win_path::display_path(Path::new(b)))
     } else {
         a == b
     }
 }
 fn encode(sequence: u64, data: &Data) -> Result<Vec<u8>, Error> {
     serde_json::to_vec(
-        &json!({"version":1,"sequence":sequence,"recent":data.recent,"colors":data.colors,"notes_root":data.notes_root,"desk":data.desk}),
+        &json!({"version":1,"sequence":sequence,"recent":data.recent,"colors":data.colors,
+            "notes_root":data.notes_root,"vault":data.vault,"desk":data.desk}),
     )
     .map_err(|_| Error::Invalid)
 }
@@ -64,7 +79,7 @@ fn decode(bytes: &[u8]) -> Result<(u64, Data), Error> {
         _ => return Err(Error::Invalid),
     }
     let sequence = v["sequence"].as_u64().ok_or(Error::Invalid)?;
-    let data = Data {
+    let mut data = Data {
         desk: v
             .get("desk")
             .map(|d| serde_json::from_value(d.clone()))
@@ -72,6 +87,11 @@ fn decode(bytes: &[u8]) -> Result<(u64, Data), Error> {
             .map_err(|_| Error::Invalid)?
             .unwrap_or_default(),
         notes_root: v["notes_root"]
+            .as_str()
+            .filter(|s| !s.contains('\0'))
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute()),
+        vault: v["vault"]
             .as_str()
             .filter(|s| !s.contains('\0'))
             .map(PathBuf::from)
@@ -91,74 +111,27 @@ fn decode(bytes: &[u8]) -> Result<(u64, Data), Error> {
     {
         return Err(Error::Invalid);
     }
+    // Keep the most recent, original path for I/O, even for long Windows paths.
+    let mut unique = Vec::<String>::new();
+    for path in data.recent {
+        if !unique.iter().any(|other| same_path(other, &path)) {
+            unique.push(path);
+        }
+    }
+    data.recent = unique;
     Ok((sequence, data))
 }
 
 // Only the UI thread reads the cache. Disk writes run in order off the event loop.
 thread_local! {
     static DATA:RefCell<Data>=RefCell::default();
-    static SAVE:RefCell<Option<mpsc::Sender<(Data,bool)>>>=const {RefCell::new(None)};
-}
-pub struct Writer(Option<thread::JoinHandle<()>>);
-impl Drop for Writer {
-    fn drop(&mut self) {
-        SAVE.with_borrow_mut(|s| *s = None);
-        if let Some(t) = self.0.take() {
-            let _ = t.join();
-        }
-    }
-}
-pub fn start(enabled: bool) -> Writer {
-    if !enabled {
-        return Writer(None);
-    }
-    let Ok(system) = crate::settings::Store::system() else {
-        return Writer(None);
-    };
-    let store = Store {
-        directory: system.directory,
-        files: ["library.json", "library.backup.json"],
-        lock: "library.lock",
-        prefix: "library",
-        max_bytes: 1024 * 1024,
-    };
-    if let Some((_, data)) = store
-        .slots(decode)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .max_by_key(|r| r.0)
-    {
-        DATA.with_borrow_mut(|d| *d = data);
-    }
-    let (tx, rx) = mpsc::channel::<(Data, bool)>();
-    let writer = thread::Builder::new()
-        .name("paperflow-library".into())
-        .spawn(move || {
-            while let Ok((data, forget)) = rx.recv() {
-                // On removal also update the fallback slot so deleted paths don't come back.
-                for _ in 0..if forget { 2 } else { 1 } {
-                    if let Err(e) = store.save(&data, decode, encode) {
-                        eprintln!("Paperflow library: {}", e.message());
-                        break;
-                    }
-                }
-            }
-        })
-        .ok();
-    SAVE.with_borrow_mut(|s| *s = Some(tx));
-    Writer(writer)
 }
 fn change(forget: bool, f: impl FnOnce(&mut Data)) {
     DATA.with_borrow_mut(|d| {
         let old = d.clone();
         f(d);
         if old != *d {
-            SAVE.with_borrow(|slot| {
-                if let Some(tx) = slot {
-                    let _ = tx.send((d.clone(), forget));
-                }
-            });
+            writer::queue(d, forget);
         }
     })
 }
@@ -177,27 +150,67 @@ pub(crate) struct DeskData {
 #[serde(default)]
 pub(crate) struct Paper {
     pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub import_id: String,
     pub author: String,
     pub year: String,
     pub doi: String,
     pub note: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Mechanics::is_empty")]
+    pub mechanics: Mechanics,
+}
+
+#[derive(Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Mechanics {
+    pub citekey: String,
+    pub journal: String,
+    pub materials: String,
+    pub models: String,
+    pub methods: String,
+    pub regime: String,
+    pub compact: bool,
+}
+
+impl Mechanics {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 pub(crate) fn desk<T>(f: impl FnOnce(&DeskData) -> T) -> T {
-    DATA.with_borrow(|d| f(&d.desk))
+    vault::read(f)
 }
 
 pub(crate) fn edit_desk(f: impl FnOnce(&mut DeskData)) -> Result<(), String> {
+    prepare_desk(f)?()
+}
+
+/// Validate and stage the binding before writing a related file. Dropping the
+/// closure on a failed note save leaves the previous index intact.
+pub(crate) fn prepare_desk(
+    f: impl FnOnce(&mut DeskData),
+) -> Result<impl FnOnce() -> Result<(), String>, String> {
     let mut next = desk(Clone::clone);
     f(&mut next);
-    if serde_json::to_vec(&next).map_or(true, |v| v.len() > 640 * 1024) {
+    let staged = vault::stage(&next)?;
+    if staged.is_none() && serde_json::to_vec(&next).map_or(true, |v| v.len() > 640 * 1024) {
         return Err("Профиль заполнен. Уменьшите число записей или размер шаблона.".into());
     }
-    change(false, |d| d.desk = next);
-    Ok(())
+    Ok(move || match staged {
+        Some(write) => write.commit(next),
+        None if vault_root().is_none() => {
+            change(false, |d| d.desk = next);
+            Ok(())
+        }
+        None => Err("Другая библиотека уже открыта. Повторите действие.".into()),
+    })
 }
 
 pub fn notes_root() -> Option<PathBuf> {
+    vault_root().or_else(markdown_root)
+}
+pub(crate) fn markdown_root() -> Option<PathBuf> {
     DATA.with_borrow(|d| d.notes_root.clone())
 }
 pub fn set_notes_root(root: Option<PathBuf>) {
@@ -206,12 +219,46 @@ pub fn set_notes_root(root: Option<PathBuf>) {
 pub fn remember(path: &Path) {
     change(false, |data| data.touch(path));
 }
+pub(crate) fn moved(from: &Path, to: &Path) {
+    let (Some(from), Some(to)) = (from.to_str(), to.to_str()) else {
+        return;
+    };
+    change(true, |data| {
+        if !data.recent.iter().any(|path| same_path(path, from)) {
+            return;
+        }
+        let mut found = false;
+        data.recent.retain_mut(|path| {
+            if same_path(path, from) || same_path(path, to) {
+                if found || to.len() > 4096 || !crate::is_document_path(Path::new(to)) {
+                    return false;
+                }
+                found = true;
+                *path = to.to_owned();
+            }
+            true
+        });
+    });
+}
 pub fn author(name: &str) -> Option<usize> {
     DATA.with_borrow(|d| d.colors.get(name.trim()).copied())
 }
 pub fn assign(name: &str, index: usize) {
     change(false, |data| data.assign(name, index));
 }
+/// Recent files may be offline. Never open a document just to choose its glyph.
+pub(crate) fn document_icon(path: &Path) -> crate::DocumentIcon {
+    use crate::DocumentIcon;
+    match path.extension().and_then(|v| v.to_str()) {
+        Some(s) if s.eq_ignore_ascii_case("pdf") => DocumentIcon::Pdf,
+        Some(s) if s.eq_ignore_ascii_case("djv") || s.eq_ignore_ascii_case("djvu") => {
+            DocumentIcon::Djvu
+        }
+        _ if crate::markdown::supported(path) => DocumentIcon::Markdown,
+        _ => DocumentIcon::Other,
+    }
+}
+
 pub fn show(ui: &AppWindow) {
     let files = DATA.with_borrow(|d| {
         d.recent
@@ -219,6 +266,7 @@ pub fn show(ui: &AppWindow) {
             .map(|p| {
                 let path = Path::new(p);
                 RecentFile {
+                    kind: document_icon(path),
                     title: path
                         .file_name()
                         .unwrap_or_default()
@@ -226,6 +274,7 @@ pub fn show(ui: &AppWindow) {
                         .as_ref()
                         .into(),
                     path: p.as_str().into(),
+                    display_path: crate::win_path::display_path(path).into(),
                 }
             })
             .collect::<Vec<_>>()

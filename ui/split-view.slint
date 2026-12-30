@@ -1,0 +1,69 @@
+import { Tool } from "controls.slint";
+import { Theme } from "theme.slint";
+
+export component PaneGrip inherits Rectangle {
+    callback resize(length);
+    callback reset();
+    width: Theme.pane-gap;
+    background: hit.has-hover || hit.pressed ? Theme.selected : transparent;
+    Rectangle {
+        width: 3px; height: 44px; border-radius: 2px;
+        background: hit.has-hover || hit.pressed ? Theme.accent : Theme.muted.with-alpha(0.55);
+    }
+    hit := TouchArea {
+        mouse-cursor: ew-resize;
+        moved => { if self.pressed { root.resize(self.pressed-x - self.mouse-x); } }
+        double-clicked => { root.reset(); }
+    }
+}
+
+// Both columns occupy the whole workspace height, including their own bars.
+// A single handle spans the straight inner edges. No document owns the gap.
+export component ComparisonPane inherits Rectangle {
+    in property <bool> opened;
+    in property <length> minimum: 250px;
+    visible: root.opened;
+    private property <float> share: 0.5;
+    private property <length> available: max(1px, root.width - Theme.pane-gap);
+    private property <length> smallest: min(250px, root.available / 2);
+    private property <length> extent: clamp(round(root.available * root.share / 1px) * 1px, root.smallest,
+        max(root.smallest, root.available - root.minimum));
+    out property <length> reserve-right: root.opened ? root.extent + Theme.pane-gap : 0px;
+    out property <length> view-x: root.x + root.width - root.extent;
+    out property <length> view-width: root.extent;
+    in property <bool> fullscreen;
+    out property <length> view-y: root.y + (root.fullscreen ? 0px : Theme.toolbar-height);
+    out property <length> view-height: max(0px, root.height - (root.fullscreen ? 0px : Theme.toolbar-height + Theme.footer-height));
+
+    PaneGrip {
+        x: root.width - root.reserve-right; y: 0px;
+        resize(delta) => { root.share = clamp((root.extent + delta) / root.available, 0.0, 1.0); }
+        reset => { root.share = 0.5; }
+    }
+}
+
+// Pane management stays beside the paired tabs. The document zoom controls
+// are in the footer. Ctrl+wheel is routed by pane in the Rust event handler.
+export component CompareTools inherits Rectangle {
+    callback exchange();
+    callback dismiss();
+    private property <length> side: min(36px, self.height);
+    out property <string> hint: swap.hovered ? "Поменять документы местами"
+        : leave.hovered ? "Завершить разделение, оставить обе вкладки" : "";
+    background: Theme.glass;
+    border-radius: self.height / 2;
+    width: root.side * 2 + 10px;
+    HorizontalLayout {
+        padding-left: 4px; padding-right: 4px; cross-axis-alignment: center;
+        spacing: 2px;
+        swap := Tool {
+            width: root.side; height: root.side; icon: @image-url("icons/exchange.svg"); icon-size: 18px;
+            accessible-label: "Поменять документы местами"; clicked => { root.exchange(); }
+        }
+        leave := Tool {
+            width: root.side; height: root.side; icon: @image-url("icons/close.svg"); icon-size: 18px;
+            accessible-label: "Завершить разделение, оставить обе вкладки открытыми";
+            clicked => { root.dismiss(); }
+        }
+    }
+}

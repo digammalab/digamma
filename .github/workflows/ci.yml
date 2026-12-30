@@ -3,6 +3,9 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "15 9 * * 1"
 
 permissions:
   contents: read
@@ -13,11 +16,24 @@ env:
   PDFIUM_SHA256: 73cc0de638ac2095e7445bf56a38200a5b7c7ca0e9f4ba144598f2457377ac08
 
 jobs:
+  audit:
+    name: Audit locked dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit --file Cargo.lock
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Fetch PDFium and verify its hash
         shell: pwsh
@@ -41,7 +57,8 @@ jobs:
         if: hashFiles('tests/safety.rs') == ''
         shell: pwsh
         run: |
-          Write-Host "Release snapshot excludes developer tests. Checking workspace and resources."
+          "### Source distribution" >> $env:GITHUB_STEP_SUMMARY
+          "No developer tests are included or run in this snapshot. Checking workspace, resources and build only." >> $env:GITHUB_STEP_SUMMARY
           cargo check --workspace --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (!(Test-Path ui/app-window.slint) -or !(Test-Path $env:PAPERFLOW_PDFIUM_DLL)) { throw "Missing resources" }

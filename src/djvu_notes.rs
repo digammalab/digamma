@@ -23,6 +23,14 @@ struct Note {
     text: String,
 }
 impl Note {
+    fn anchor(&self) -> [f32; 4] {
+        self.boxes.first().copied().unwrap_or([
+            (self.point.0 - 0.01).clamp(0., 0.98),
+            (self.point.1 - 0.008).clamp(0., 0.984),
+            0.02,
+            0.016,
+        ])
+    }
     fn valid(&self, count: usize) -> bool {
         let unit = |v: f32| (0.0..=1.0).contains(&v);
         self.page > 0
@@ -40,12 +48,7 @@ impl Note {
         let [r, g, b] = self.rgb;
         let mut boxes = self.boxes.clone();
         if boxes.is_empty() {
-            boxes.push([
-                (self.point.0 - 0.01).clamp(0., 0.98),
-                (self.point.1 - 0.008).clamp(0., 0.984),
-                0.02,
-                0.016,
-            ]);
+            boxes.push(self.anchor());
         }
         crate::DjNote {
             page: self.page as i32 - 1,
@@ -74,16 +77,11 @@ impl Note {
 }
 
 fn location(path: &Path) -> Result<PathBuf> {
-    let stat = fs::metadata(path).map_err(|_| "Не удалось проверить файл DjVu.")?;
-    let key = format!("{:?}:{}:{:?}", path, stat.len(), stat.modified().ok());
-    Ok(crate::settings::Store::system()
+    let root = crate::settings::Store::system()
         .map_err(|_| "Нет доступа к профилю.")?
         .directory
-        .join("djvu-notes-v1")
-        .join(format!(
-            "{}.json",
-            paperflow_edit::hex(&paperflow_edit::digest(key.as_bytes()))
-        )))
+        .join("djvu-notes-v1");
+    crate::doc_identity::profile_file(path, &root).map_err(|_| "Не удалось проверить файл DjVu.")
 }
 fn read(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -106,6 +104,7 @@ pub(super) struct Local {
     path: Option<PathBuf>,
     baseline: [u8; 32],
     notes: Vec<Note>,
+    selected: Option<usize>,
     error: Option<&'static str>,
     pub(super) edit: Option<usize>,
     pub(super) delete: Option<usize>,
@@ -178,10 +177,25 @@ impl Local {
             notes.push(note);
         }
         self.commit(doc, notes)?;
+        self.selected = self.edit.or_else(|| self.notes.len().checked_sub(1));
         self.edit = None;
         Ok(())
     }
+    pub(super) fn select(&mut self, ui: &AppWindow, page: usize, index: usize) -> bool {
+        if self
+            .notes
+            .get(index)
+            .is_none_or(|n| n.page as usize != page + 1)
+        {
+            return false;
+        }
+        self.selected = Some(index);
+        ui.set_dj_selected(index as i32);
+        ui.invoke_reveal_dj_note();
+        true
+    }
     pub(super) fn show(&self, ui: &AppWindow) {
+        ui.set_dj_selected(self.selected.map_or(-1, |i| i as i32));
         ui.set_dj_status(
             self.error
                 .unwrap_or("Хранятся на этом устройстве. Добавить через правый клик на странице.")
@@ -202,7 +216,13 @@ impl Local {
         let mut notes = self.notes.clone();
         notes.remove(index);
         match self.commit(doc, notes) {
-            Ok(()) => self.show(ui),
+            Ok(()) => {
+                self.selected = self
+                    .selected
+                    .filter(|&i| i != index)
+                    .map(|i| i - usize::from(i > index));
+                self.show(ui);
+            }
             Err(e) => ui.set_dj_status(e.into()),
         }
     }
@@ -229,7 +249,16 @@ pub(super) fn install(window: &AppWindow, tabs: &Rc<RefCell<TabManager>>) {
         let i=index as usize;
         let Some(n)=s.context.local.notes.get(i) else{return};
         match action {
-            0=>s.jump_to=Some(n.page as usize-1),
+            0=>{
+                let page = n.page as usize - 1;
+                let [x,y,w,h] = n.anchor();
+                if page + 1 != s.current_page {
+                    crate::navigation::record(s,&ui);
+                }
+                s.jump_to=Some(page);
+                s.jump_rect=crate::document_reader::TextRect::clipped(x,y,w,h);
+                s.context.local.select(&ui,page,i);
+            }
             1=>{
                 s.context.author=n.author.clone();
                 s.context.color=COLORS.iter().position(|c|c==&n.rgb).unwrap_or_default();

@@ -9,6 +9,7 @@ pub(super) struct Patch {
     pub limit: f32,
     pub scale: f32,
     pub tz: f32,
+    pub spacing: [f32; 2],
     pub op: Option<Operation>,
     pub color: Option<[u8; 3]>,
     pub restore: Option<Paint>,
@@ -42,6 +43,14 @@ pub(super) fn plan(
     let ranges = layout
         .ranges(&edit.expected, &edit.text)
         .ok_or_else(|| Error::new("paragraph_reflow"))?;
+    if layout.edits_join(block, edit, &ranges)
+        || layout.runs.iter().zip(&ranges).any(|(r, range)| {
+            block.inline.pieces.contains_key(&r.index)
+                && edit.expected[r.range.clone()] != edit.text[range.clone()]
+        })
+    {
+        return Ok(None);
+    }
     let mut patches = Patches::new();
     for (i, (run, range)) in layout.runs.iter().zip(ranges).enumerate() {
         let part = &edit.text[range];
@@ -50,6 +59,9 @@ pub(super) fn plan(
             continue;
         }
         let o = &objects[run.index];
+        if opaque_symbol(&o.text) {
+            return Ok(None);
+        }
         let size = resize.map(|points| o.size * points / run.size);
         if let Some(points) = resize
             && points > run.size
@@ -72,7 +84,10 @@ pub(super) fn plan(
         }
         let raw = normalize_hyphens(&o.text).replace(char::is_control, " ");
         let mut text = String::new();
-        if !part.trim().is_empty() {
+        if block.joins.contains(&run.index) {
+            // A colour-only edit still needs the original line-final mark.
+            text.push_str(&raw);
+        } else if !part.trim().is_empty() {
             text.push_str(&raw[..raw.len() - raw.trim_start().len()]);
             text.push_str(part);
             text.push_str(&raw[raw.trim_end().len()..]);
@@ -168,6 +183,9 @@ fn physical(text: &str, count: usize) -> Option<Vec<bool>> {
 impl Alphabet {
     pub(super) fn learn(&mut self, o: &Object, op: &Operation, unit: usize) {
         let data = raw(op);
+        if opaque_symbol(&o.text) {
+            return;
+        }
         let text = clean(&o.text);
         let Some(mask) = physical(&text, data.len() / unit) else {
             return;
@@ -391,7 +409,7 @@ pub(super) fn scan(
     let resources =
         pdf::inherited(doc, id, b"Resources")?.ok_or_else(|| Error::new("paragraph_glyph"))?;
     let fonts = pdf::dict(doc, pdf::get(doc, pdf::dict(doc, resources)?, b"Font")?)?;
-    let mut state = (Vec::<u8>::new(), 100f32, Some(Paint::default()));
+    let mut state = (Vec::<u8>::new(), 100f32, Some(Paint::default()), [0f32; 2]);
     let mut stack = vec![];
     let mut alphabets = BTreeMap::<Vec<u8>, Alphabet>::new();
     let mut native = objects.iter().filter(|o| o.kind == "Text");
@@ -417,6 +435,20 @@ pub(super) fn scan(
                         .and_then(|v| v.as_name().ok())
                         .unwrap_or_default()
                         .to_vec()
+                }
+                "Tc" | "Tw" | "\"" => {
+                    let spacing = |i| -> Result<f32> {
+                        let value = op
+                            .operands
+                            .get(i)
+                            .ok_or_else(|| Error::new("paragraph_mapping"))?;
+                        Ok(pdf::number(value)? as f32)
+                    };
+                    match op.operator.as_str() {
+                        "Tc" => state.3[0] = spacing(0)?,
+                        "Tw" => state.3[1] = spacing(0)?,
+                        _ => state.3 = [spacing(1)?, spacing(0)?],
+                    }
                 }
                 "Tz" => {
                     state.1 = pdf::number(
@@ -464,6 +496,7 @@ pub(super) fn scan(
                 }
                 p.font = state.0.clone();
                 p.tz = state.1;
+                p.spacing = state.3;
                 p.op = Some(op);
             }
         }

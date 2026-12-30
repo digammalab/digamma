@@ -3,6 +3,7 @@
 mod about;
 mod djvu_engine;
 mod djvu_ocr;
+mod doc_identity;
 mod document_engine;
 mod document_reader;
 mod document_session;
@@ -16,21 +17,15 @@ mod win_path;
 mod worker_documents;
 use document_reader::PageSize;
 mod format;
+mod formula_tex;
 use format::DocumentFormat;
 mod context_menu;
-#[cfg(all(any(feature = "gui-stress", feature = "gui-profile"), windows))]
-#[path = "gui_stress/windows.rs"]
-mod diagnostics_windows;
-#[cfg(all(feature = "gui-profile", windows))]
-mod gui_profile;
-#[cfg(all(feature = "gui-stress", windows))]
-mod gui_stress;
 mod inspector;
+mod instance;
 mod library;
 mod local_image;
+mod margins;
 mod markdown;
-#[cfg(all(feature = "gui-profile", windows))]
-mod memory_profile;
 mod navigation;
 mod ocr;
 mod ocr_store;
@@ -40,6 +35,7 @@ mod outline_state;
 mod page_layout;
 mod page_ops;
 mod page_output;
+mod panic_log;
 mod pdf_engine;
 mod raster_cache;
 mod reading_runtime;
@@ -55,6 +51,7 @@ mod settings_runtime;
 mod settings_ui;
 mod shortcuts;
 mod snapshot_store;
+mod split_view;
 mod tab_manager;
 mod text_selection;
 mod thumbnails;
@@ -264,6 +261,8 @@ fn update_thumbnails(
     if state.count == 0
         || state.open_error.is_some()
         || !state.thumbnails.open
+        || !ui.get_navigation_visible()
+        || ui.get_recent_open()
         || state.outline.showing
     {
         return;
@@ -358,6 +357,7 @@ fn suspend_outline(ui: &AppWindow, state: &mut DocumentSession) {
 }
 
 fn set_navigation(ui: &AppWindow, state: &mut DocumentSession, outline: bool, open: bool) {
+    ui.invoke_cancel_thumbnail_drag();
     if state.outline.showing {
         suspend_outline(ui, state);
     } else {
@@ -386,9 +386,29 @@ fn fit_side_panels(ui: &AppWindow, session: &mut DocumentSession) {
     if session.count == 0 {
         return;
     }
+    // Recheck after a resize or pinning the library, not just when the
+    // second pane opens. Even a single inspector can crowd out the book.
+    let minimum = if ui.get_split() {
+        180.0
+    } else if ui.get_compare_index() >= 0 {
+        150.0
+    } else {
+        0.0
+    };
+    if minimum > 0.0 && ui.get_viewer_width() < minimum {
+        if session.inspector.open {
+            let comments = session.inspector.comments;
+            set_inspector(ui, session, false, comments);
+        }
+        if ui.get_navigation_pinned() && ui.get_viewer_width() < minimum {
+            let outline = session.outline.showing;
+            set_navigation(ui, session, outline, false);
+        }
+        return;
+    }
     match ui_layout::collapse(
         ui.get_viewer_width(),
-        session.thumbnails.open,
+        ui.get_navigation_pinned(),
         session.inspector.open,
         session.prefer_navigation,
     ) {
@@ -415,6 +435,8 @@ fn update_outline(
     if state.count == 0
         || state.open_error.is_some()
         || !state.thumbnails.open
+        || !ui.get_navigation_visible()
+        || ui.get_recent_open()
         || !state.outline.showing
     {
         return;
@@ -615,28 +637,32 @@ fn update_inspector(
     let Some(key) = session.key() else {
         return;
     };
-    if !session.inspector.open || session.count == 0 || session.open_error.is_some() {
+    let margins = ui.get_margins_visible();
+    let comments = session.inspector.open && session.inspector.comments;
+    if (!session.inspector.open && !margins) || session.count == 0 || session.open_error.is_some() {
         return;
     }
     let pdf = session.format == Some(DocumentFormat::Pdf);
-    if !session.inspector.comments {
-        if let Some((revision, cancelled)) = session.inspector.properties.request()
-            && sender
-                .send(WorkerRequest::Properties {
-                    key,
-                    revision,
-                    path: session.resolved_path.clone(),
-                    cancelled,
-                })
-                .is_err()
-        {
-            session
-                .inspector
-                .properties
-                .accept(revision, Err("Поток чтения недоступен".into()));
-            session.inspector.dirty = true;
-        }
-    } else if pdf
+    if session.inspector.open
+        && !session.inspector.comments
+        && let Some((revision, cancelled)) = session.inspector.properties.request()
+        && sender
+            .send(WorkerRequest::Properties {
+                key,
+                revision,
+                path: session.resolved_path.clone(),
+                cancelled,
+            })
+            .is_err()
+    {
+        session
+            .inspector
+            .properties
+            .accept(revision, Err("Поток чтения недоступен".into()));
+        session.inspector.dirty = true;
+    }
+    if pdf
+        && (comments || margins)
         && session.pending.is_empty()
         && let Some(request) = session.inspector.scan.request(session.count)
     {
@@ -652,6 +678,17 @@ fn update_inspector(
             );
         }
         session.inspector.dirty = true;
+    }
+    if pdf && (comments || margins) {
+        let state = &mut session.inspector;
+        state.dirty |= state.review.sync(&state.scan.records);
+        state.restore_selection();
+    }
+    if margins {
+        margins::sync(ui, session);
+    }
+    if !session.inspector.open {
+        return;
     }
     if !session.inspector.comments {
         if session.inspector.dirty || session.inspector.displayed_page != session.current_page {
@@ -683,10 +720,12 @@ fn update_inspector(
         if session.inspector.restore {
             ui.set_property_scroll_y(-session.inspector.property_scroll);
         }
+    } else if !pdf {
+        if session.inspector.restore {
+            ui.invoke_reveal_dj_note();
+        }
     } else {
         let state = &mut session.inspector;
-        state.dirty |= state.review.sync(&state.scan.records);
-        state.restore_selection();
         if state.dirty {
             ui.set_author_choices(ModelRc::new(VecModel::from(
                 state
@@ -851,7 +890,7 @@ fn update_inspector(
             if pdf {
                 state.comments_status(session.count)
             } else {
-                "Комментарии доступны только для PDF. DjVu открыт для чтения.".into()
+                ui.get_dj_status().to_string()
             }
         } else if state.properties.failed {
             "Не удалось прочитать свойства. Нажмите «Обновить».".into()
@@ -885,11 +924,36 @@ fn update_viewport(
     sender: &mpsc::Sender<WorkerRequest>,
     worker_visible: &RenderViewport,
 ) {
+    update_pane(state, ui, sender, worker_visible, false);
+}
+
+fn update_pane(
+    state: &mut DocumentSession,
+    ui: &AppWindow,
+    sender: &mpsc::Sender<WorkerRequest>,
+    worker_visible: &RenderViewport,
+    secondary: bool,
+) {
     let Some(key) = state.key() else {
         return;
     };
-    let width = ui.get_viewer_width();
-    let height = ui.get_viewer_height();
+    let (width, height, x, y, viewport) = if secondary {
+        (
+            ui.get_compare_width(),
+            ui.get_compare_height(),
+            ui.get_compare_x(),
+            ui.get_compare_y(),
+            &worker_visible.secondary,
+        )
+    } else {
+        (
+            ui.get_viewer_width(),
+            ui.get_viewer_height(),
+            ui.get_scroll_x(),
+            ui.get_scroll_y(),
+            &worker_visible.primary,
+        )
+    };
     if state.count == 0 || width <= 0.0 || height <= 0.0 {
         return;
     }
@@ -918,13 +982,9 @@ fn update_viewport(
     let mut top = if restoring {
         state.scroll_top
     } else {
-        (-ui.get_scroll_y()).max(0.0)
+        (-y).max(0.0)
     };
-    let mut scroll_x = if restoring {
-        state.scroll_x
-    } else {
-        ui.get_scroll_x()
-    };
+    let mut scroll_x = if restoring { state.scroll_x } else { x };
     if resized {
         let layout = PageLayout::new(
             width,
@@ -946,21 +1006,21 @@ fn update_viewport(
         scroll_x = -(layout.width - width).max(0.0) * horizontal_fraction;
         state.layout = layout;
         state.layout_key = Some(layout_key);
-        ui.set_placements(ModelRc::new(VecModel::from(state.layout.pages.clone())));
-        ui.set_document_width(state.layout.width);
-        ui.set_document_height(state.layout.height);
+        if secondary {
+            split_view::show_layout(ui, state);
+        } else {
+            ui.set_placements(ModelRc::new(VecModel::from(state.layout.pages.clone())));
+            ui.set_document_width(state.layout.width);
+            ui.set_document_height(state.layout.height);
+        }
     }
     let reading_anchor = state
         .reading_restore
         .take()
         .and_then(|a| a.position(&state.layout, width));
-    if let Some((index, y, x)) = reading_anchor {
+    if let Some((_, y, x)) = reading_anchor {
         top = y;
         scroll_x = x;
-        state.current_page = index + 1;
-        ui.set_current_page((index + 1) as i32);
-        ui.set_page_input((index + 1).to_string().into());
-        ui.set_scroll_x(x);
     }
     let limit = state.layout.scroll_limit(height);
     let jump = state.jump_to.take();
@@ -972,26 +1032,35 @@ fn update_viewport(
         top = page.y + spot.offset * page.height;
         if let Some(x) = spot.scroll_x {
             scroll_x = x.clamp(-(state.layout.width - width).max(0.0), 0.0);
-            ui.set_scroll_x(scroll_x);
         }
     }
     if let (Some(index), Some(rect)) = (jump, region) {
         let page = &state.layout.pages[index];
-        top = (page.y + rect.y * page.height
-            - (height - rect.height * page.height).max(0.0) * 0.35)
+        let (image_width, image_height) = state
+            .pages
+            .row_data(index)
+            .filter(|row| row.loaded)
+            .map_or((page.width, page.height), |row| {
+                page_layout::image_size(page, &row)
+            });
+        top = (page.y + (page.height - image_height) / 2.0 + rect.y * image_height
+            - (height - rect.height * image_height).max(0.0) * 0.35)
             .max(page.y);
         let center_x =
-            (state.layout.width - page.width) / 2.0 + (rect.x + rect.width / 2.0) * page.width;
+            (state.layout.width - image_width) / 2.0 + (rect.x + rect.width / 2.0) * image_width;
         scroll_x = -(center_x - width / 2.0).clamp(0.0, (state.layout.width - width).max(0.0));
-    }
-    if resized || restoring || region.is_some() {
-        ui.set_scroll_x(scroll_x);
     }
     let scale = ui.window().scale_factor();
     // A fractional scroll offset would resample the page and soften the text.
     let top = (top.clamp(0.0, limit) * scale).round() / scale;
-    if restoring || jump.is_some() || ui.get_scroll_y() != -top {
-        ui.set_scroll_y(-top);
+    if restoring || jump.is_some() || y != -top || resized || region.is_some() || x != scroll_x {
+        if secondary {
+            ui.set_compare_x(scroll_x);
+            ui.set_compare_y(-top);
+        } else {
+            ui.set_scroll_x(scroll_x);
+            ui.set_scroll_y(-top);
+        }
     }
     let visible = state.layout.visible(top, height);
     if resized
@@ -1005,14 +1074,20 @@ fn update_viewport(
             .or(jump)
             .unwrap_or(visible.start.min(state.count - 1))
             + 1;
-        if state.current_page != current || jump.is_some() {
+        if state.current_page != current || jump.is_some() || reading_anchor.is_some() {
             state.current_page = current;
-            ui.set_current_page(current as i32);
-            ui.set_page_input(current.to_string().into());
+            if !secondary {
+                ui.set_current_page(current as i32);
+                ui.set_page_input(current.to_string().into());
+            }
         }
         state.scroll_top = top;
     }
-    state.scroll_x = ui.get_scroll_x();
+    state.scroll_x = if secondary {
+        ui.get_compare_x()
+    } else {
+        ui.get_scroll_x()
+    };
     let targets = visible
         .clone()
         .filter_map(|index| {
@@ -1029,10 +1104,15 @@ fn update_viewport(
                 && (request.preview || state.raster_targets.get(index) == Some(&request.size))
         });
         state.visible = visible;
-        ui.set_first_visible(state.visible.start as i32);
-        ui.set_visible_count(state.visible.len() as i32);
+        if secondary {
+            ui.set_compare_first(state.visible.start as i32);
+            ui.set_compare_count(state.visible.len() as i32);
+        } else {
+            ui.set_first_visible(state.visible.start as i32);
+            ui.set_visible_count(state.visible.len() as i32);
+        }
     }
-    *worker_visible.lock().unwrap() = Some(RasterViewport {
+    *viewport.lock().unwrap() = Some(RasterViewport {
         key,
         targets: state.raster_targets.clone(),
     });
@@ -1041,6 +1121,9 @@ fn update_viewport(
         request_page(state, index, sender);
     }
     trim_cache(state);
+    if secondary {
+        return;
+    }
     navigation::show(ui, state);
     let failed = state.visible.clone().find(|i| {
         state
@@ -1070,6 +1153,7 @@ fn suspend_session(ui: &AppWindow, session: &mut DocumentSession) {
         return;
     }
     session.editor.suspend_image();
+    session.margins.invalidate();
     session.suspend_timing();
     suspend_inspector(ui, session);
     suspend_outline(ui, session);
@@ -1170,9 +1254,7 @@ fn pointer_on_page(
     }
     let placement = &pages[page];
     let row = session.pages.row_data(page).filter(|r| r.loaded)?;
-    let aspect = row.raster_width.max(1) as f32 / row.raster_height.max(1) as f32;
-    let width = placement.width.min(placement.height * aspect);
-    let height = placement.height.min(placement.width / aspect);
+    let (width, height) = page_layout::image_size(placement, &row);
     if width <= 0.0 || height <= 0.0 {
         return None;
     }
@@ -1285,7 +1367,7 @@ fn update_selection(
 fn show_search(ui: &AppWindow, search: &search_state::SearchState) {
     ui.set_search_open(search.visible);
     ui.set_search_query(search.query.as_str().into());
-    let note = !ui.get_md_token().is_empty();
+    let note = !ui.get_md_token().is_empty() && !ui.get_split();
     let mut status =
         if note && !search.query.is_empty() && search.fatal.is_none() && !search.limited {
             if search.running {
@@ -1435,7 +1517,7 @@ fn show_session(ui: &AppWindow, session: &DocumentSession) {
     ui.set_ocr_notice(if session.djvu_export.is_some() {
         "Сохранение копии DjVu…".into()
     } else {
-        "".into()
+        session.ocr_restore_notice.take().into()
     });
     ui.set_active_tool(0);
     ui.set_drawing_now(false);
@@ -1443,6 +1525,9 @@ fn show_session(ui: &AppWindow, session: &DocumentSession) {
     ui.set_context_open(false);
     context_menu::show(ui, session);
     session.context.show_local(ui);
+    ui.set_margins_open(session.margins.enabled);
+    ui.set_margin_cards(ModelRc::default());
+    ui.set_margin_focus_page(-1);
     edit_ui::show(ui, session);
     show_search(ui, &session.search);
     show_selection(ui, &session.selection);
@@ -1491,7 +1576,7 @@ fn show_session(ui: &AppWindow, session: &DocumentSession) {
 }
 
 fn show_active_tab(ui: &AppWindow, tabs: &TabManager, worker_visible: &RenderViewport) {
-    *worker_visible.lock().unwrap() = None;
+    *worker_visible.primary.lock().unwrap() = None;
     reset_document_view(ui);
     ui.set_status_alert(false);
     show_tab_strip(ui, tabs);
@@ -1520,6 +1605,7 @@ fn show_active_tab(ui: &AppWindow, tabs: &TabManager, worker_visible: &RenderVie
 
 fn show_tab_strip(ui: &AppWindow, tabs: &TabManager) {
     markdown::desk::sync_tools(ui, tabs);
+    split_view::sync(ui, tabs);
     ui.set_tabs(ModelRc::new(VecModel::from(tabs.rows())));
     ui.set_active_tab(tabs.active_index().map_or(-1, |index| index as i32));
 }
@@ -1572,6 +1658,7 @@ fn close_tab_now(
 
 fn confirm_closing(ui: &AppWindow, pending: &RefCell<Option<CloseTarget>>, target: CloseTarget) {
     *pending.borrow_mut() = Some(target);
+    ui.set_close_note_count(0);
     let window = matches!(target, CloseTarget::Window);
     ui.set_confirm_close_title(
         if window {
@@ -1591,18 +1678,63 @@ fn confirm_closing(ui: &AppWindow, pending: &RefCell<Option<CloseTarget>>, targe
     );
     ui.set_confirm_close_text(if window {
         format!("Подтверждённые PDF-правки можно восстановить после успешной записи снимка. {} Черновики и Undo/Redo не восстанавливаются. При ошибке резервной записи сохраните копию вручную перед выходом.",ui.get_recovery_checkpoint_notice())
-    }else{"Есть несохранённые изменения, черновик. При закрытии вкладки её резервный снимок будет очищен. Для сохранения результата вернитесь к документу и выберите «Сохранить копию…». Исходник не изменяется.".into()}.into());
+    }else{"Есть несохранённые изменения, черновик. При закрытии вкладки её резервный снимок будет очищен. Вернитесь к документу и сохраните PDF в библиотеке или выберите «Сохранить копию…».".into()}.into());
     ui.set_confirm_close_open(true);
     ui.invoke_focus_close_cancel();
 }
 
+fn closing_notes(tabs: &TabManager, target: CloseTarget) -> Vec<(u64, String)> {
+    (0..tabs.len())
+        .filter_map(|i| tabs.session_at(i))
+        .filter(|s| !matches!(target, CloseTarget::Tab(id) if id != s.generation))
+        .filter(|s| s.markdown.as_ref().is_some_and(|n| n.dirty()))
+        .map(|s| (s.generation, win_path::display_path(&s.path)))
+        .collect()
+}
+
+fn ask_before_closing(
+    ui: &AppWindow,
+    pending: &RefCell<Option<CloseTarget>>,
+    tabs: &TabManager,
+    target: CloseTarget,
+) {
+    confirm_closing(ui, pending, target);
+    let notes = closing_notes(tabs, target);
+    if notes.is_empty() {
+        return;
+    }
+    ui.set_close_note_count(notes.len() as i32);
+    ui.set_confirm_close_title(if notes.len() == 1 {
+        "Сохранить заметку?".into()
+    } else {
+        format!("Сохранить изменения в заметках ({})?", notes.len()).into()
+    });
+    ui.set_confirm_close_action("Не сохранять".into());
+    let mut list = String::from(
+        "При отказе от сохранения правки и резервные снимки этих заметок будут удалены после закрытия.\n",
+    );
+    for (_, name) in notes {
+        list.push_str(&format!("\n• {name}"));
+    }
+    ui.set_confirm_close_text(list.into());
+}
+
 fn reset_document_view(ui: &AppWindow) {
+    if ui.get_formula_mode() || ui.get_formula_open() {
+        ui.invoke_formula_action("cancel".into());
+    }
     ui.set_md_token("".into());
+    ui.set_side_title("".into());
+    ui.set_side_focused(false);
     ui.set_md_editing(false);
+    ui.set_md_plan_mode(0);
+    ui.set_md_plan_dialog(false);
     ui.set_edit_open(false);
     ui.set_edit_busy(false);
     ui.set_edit_dirty(false);
     ui.set_edit_can_save(false);
+    ui.set_edit_can_copy(false);
+    ui.set_edit_library_pdf(false);
     ui.set_edit_has_object(false);
     ui.set_edit_can_preview(false);
     ui.set_edit_can_apply(false);
@@ -1647,6 +1779,9 @@ fn reset_document_view(ui: &AppWindow) {
     ui.set_outline_scroll_y(0.0);
     ui.set_outline_status("".into());
     ui.set_inspector_open(false);
+    ui.set_margins_open(false);
+    ui.set_margin_cards(ModelRc::default());
+    ui.set_margin_focus_page(-1);
     ui.set_inspector_comments(false);
     ui.set_inspector_status("".into());
     ui.set_inspector_scroll_y(0.0);
@@ -1737,7 +1872,328 @@ fn open_path(
     show_active_tab(ui, &tabs, worker_visible);
 }
 
+fn toggle_navigation(ui: &AppWindow, session: &mut DocumentSession, outline: bool) {
+    // When the library covered this exact view, reveal the existing scroll
+    // position and cached thumbnails instead of toggling the panel closed.
+    let covered = ui.get_project_open();
+    ui.set_project_open(false);
+    if covered && session.thumbnails.open && session.outline.showing == outline {
+        return;
+    }
+    let open = !session.thumbnails.open || session.outline.showing != outline;
+    set_navigation(ui, session, outline, open);
+}
+
+fn install_navigation(window: &AppWindow, state: Rc<RefCell<TabManager>>) {
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(&state);
+        window.on_toggle_thumbnails(move || {
+            if let Some(ui) = weak.upgrade()
+                && let Some(session) = st.borrow_mut().active_mut()
+                && session.count > 0
+            {
+                toggle_navigation(&ui, session, false);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(&state);
+        window.on_move_thumbnail(move |from, gap| {
+            if let Some(ui) = weak.upgrade()
+                && let Some(s) = st.borrow_mut().active_mut()
+                && s.format == Some(DocumentFormat::Pdf)
+            {
+                if from == -1 {
+                    s.thumbnails.order.clear();
+                } else if let (Ok(from), Ok(gap)) = (usize::try_from(from), usize::try_from(gap)) {
+                    s.thumbnails.move_before(s.count, from, gap);
+                }
+                show_thumbnail_order(&ui, s);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(&state);
+        window.on_use_thumbnail(move |index| {
+            if let Some(ui) = weak.upgrade()
+                && let Ok(index) = usize::try_from(index)
+                && let Some(session) = st.borrow_mut().active_mut()
+                && ui.get_navigation_visible()
+                && index < session.count
+            {
+                if index + 1 != session.current_page {
+                    navigation::record(session, &ui);
+                }
+                session.go_to(index);
+                if !ui.get_navigation_pinned() {
+                    let outline = session.outline.showing;
+                    set_navigation(&ui, session, outline, false);
+                }
+                ui.invoke_focus_document();
+            }
+        });
+    }
+
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(&state);
+        window.on_open_outline(move || {
+            if let Some(ui) = weak.upgrade()
+                && let Some(session) = st.borrow_mut().active_mut()
+                && session.count > 0
+            {
+                toggle_navigation(&ui, session, true);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(&state);
+        window.on_close_navigation(move || {
+            if let Some(ui) = weak.upgrade()
+                && let Some(session) = st.borrow_mut().active_mut()
+            {
+                let outline = session.outline.showing;
+                set_navigation(&ui, session, outline, false);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        window.on_toggle_outline(move |id| {
+            if let Ok(id) = usize::try_from(id)
+                && let Some(session) = st.borrow_mut().active_mut()
+                && session.outline.showing
+                && session.thumbnails.open
+            {
+                session.outline.toggle(id);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(&state);
+        window.on_use_outline(move |id| {
+            if let Some(ui) = weak.upgrade()
+                && let Ok(id) = usize::try_from(id)
+                && let Some(session) = st.borrow_mut().active_mut()
+                && session.outline.showing
+                && session.thumbnails.open
+                && let Some(page) = session
+                    .outline
+                    .activate(id)
+                    .filter(|page| *page < session.count)
+            {
+                navigation::record(session, &ui);
+                session.jump_to = Some(page);
+                session.jump_rect = None;
+                if !ui.get_navigation_pinned() {
+                    let outline = session.outline.showing;
+                    set_navigation(&ui, session, outline, false);
+                }
+                ui.invoke_focus_document();
+            }
+        });
+    }
+}
+
+fn install_inspector(window: &AppWindow, state: Rc<RefCell<TabManager>>) {
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(&state);
+        window.on_toggle_inspector(move || {
+            if let Some(ui) = weak.upgrade()
+                && let Some(session) = st.borrow_mut().active_mut()
+                && session.count > 0
+            {
+                let (open, comments) = (!session.inspector.open, session.inspector.comments);
+                set_inspector(&ui, session, open, comments);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(&state);
+        window.on_inspector_mode(move |comments| {
+            if let Some(ui) = weak.upgrade()
+                && let Some(session) = st.borrow_mut().active_mut()
+                && session.count > 0
+            {
+                set_inspector(&ui, session, true, comments);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(&state);
+        window.on_close_inspector(move || {
+            if let Some(ui) = weak.upgrade()
+                && let Some(session) = st.borrow_mut().active_mut()
+            {
+                let comments = session.inspector.comments;
+                set_inspector(&ui, session, false, comments);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        window.on_refresh_inspector(move || {
+            if let Some(session) = st.borrow_mut().active_mut()
+                && session.inspector.open
+            {
+                if session.format == Some(DocumentFormat::Djvu) && session.inspector.comments {
+                    session.context.refresh_local();
+                }
+                session.inspector.refresh();
+                session.margins.invalidate();
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(&state);
+        window.on_choose_author(move |index| {
+            if let Some(ui) = weak.upgrade()
+                && let Ok(index) = usize::try_from(index)
+                && let Some(session) = st.borrow_mut().active_mut()
+                && session.inspector.open
+                && session.inspector.comments
+                && session.format == Some(DocumentFormat::Pdf)
+            {
+                let state = &mut session.inspector;
+                if !state.restore && state.visible_selection().is_some() {
+                    state.detail_scroll = (-ui.get_detail_scroll_y()).max(0.0);
+                }
+                state.choose_author(index);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(&state);
+        window.on_show_replies(move |open| {
+            if let Some(session) = st.borrow_mut().active_mut()
+                && session.inspector.open
+                && session.inspector.comments
+                && session.inspector.visible_selection().is_some()
+            {
+                session.inspector.show_replies(open);
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_focus_document();
+                }
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let st = Rc::clone(&state);
+        window.on_use_comment(move |id, target| {
+            if let Some(ui) = weak.upgrade()
+                && let Some(session) = st.borrow_mut().active_mut()
+                && session.inspector.open
+                && session.inspector.comments
+                && let Some(id) = (match target {
+                    CommentTarget::Card | CommentTarget::Replies => usize::try_from(id).ok(),
+                    CommentTarget::Parent => session.inspector.follow_reply(),
+                    CommentTarget::Child => usize::try_from(id)
+                        .ok()
+                        .and_then(|i| session.inspector.follow_child(i)),
+                })
+                && session
+                    .inspector
+                    .review
+                    .includes(&session.inspector.scan.records, id)
+                && let Some(record) = session.inspector.scan.records.get(id)
+                && record.page < session.count
+            {
+                let (page, rect) = (record.page, record.rect);
+                if page + 1 != session.current_page {
+                    navigation::record(session, &ui);
+                }
+                session.jump_to = Some(page);
+                session.jump_rect = rect;
+                session.inspector.select(id);
+                if target == CommentTarget::Replies {
+                    session.inspector.show_replies(true);
+                }
+                session.inspector.shell_scroll = ui.get_inspector_detail_reveal().max(0.0);
+                ui.set_detail_scroll_y(0.0);
+                ui.set_inspector_scroll_y(-session.inspector.shell_scroll);
+                ui.invoke_focus_document();
+            }
+        });
+    }
+    {
+        let st = Rc::clone(&state);
+        window.on_copy_inspector(move || {
+            if let Some(session) = st.borrow_mut().active_mut()
+                && session.inspector.open
+            {
+                let text = if session.inspector.comments {
+                    let Some(record) = session
+                        .inspector
+                        .visible_selection()
+                        .and_then(|id| session.inspector.scan.records.get(id))
+                    else {
+                        return;
+                    };
+                    if record.contents.is_empty() {
+                        return;
+                    }
+                    record.contents.clone()
+                } else {
+                    property_pairs(session)
+                        .into_iter()
+                        .map(|(label, value)| format!("{label}: {value}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                let notice = match arboard::Clipboard::new()
+                    .and_then(|mut clipboard| clipboard.set_text(text))
+                {
+                    Ok(()) => "Скопировано в буфер обмена",
+                    Err(_) => "Буфер обмена недоступен. Повторите попытку.",
+                };
+                session.inspector.notice = Some(notice.into());
+                session.inspector.dirty = true;
+            }
+        });
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    panic_log::install();
+    let record_reading = true;
+    let requested = std::env::args_os()
+        .skip(1)
+        .filter_map(|arg| std::path::absolute(arg).ok())
+        .filter(|path| is_document_path(path))
+        .collect::<Vec<_>>();
+    // Keep ownership through the final profile writes, including library Drop.
+    let owner = if record_reading {
+        let started = settings::Store::system()
+            .map_err(|_| std::io::Error::other("Профиль недоступен"))
+            .and_then(|store| instance::Instance::enter(&store.directory, &requested));
+        match started {
+            Ok(Some(owner)) => Some(Rc::new(owner)),
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                rfd::MessageDialog::new()
+                    .set_title("Digamma · Профиль")
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_description(format!(
+                        "Не удалось открыть профиль или передать документы в работающее окно. Проверьте доступ к папке профиля и повторите запуск.\n{error}"
+                    ))
+                    .show();
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .select()?;
@@ -1817,8 +2273,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let reading_io = Rc::new(RefCell::new(reading_io));
     let reading_enabled = Rc::new(std::cell::Cell::new(reading_boot.enabled));
     let exit_reading = Rc::new(RefCell::new(None::<reading_session::Session>));
-    let record_reading = !cfg!(any(feature = "gui-stress", feature = "gui-profile"));
-    let _library_writer = library::start(record_reading);
+    let library_writer = library::start(record_reading);
+    window.global::<Desk>().on_retry_profile(library::retry);
     let recovery_directory = recovery::Runtime::directory();
     let mut recovery_io = if record_reading {
         recovery::Runtime::start(recovery_directory.clone())
@@ -1829,14 +2285,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         recovery_io.sink.clone(),
         recovery_directory.ok(),
     )));
-    #[cfg(all(any(feature = "gui-stress", feature = "gui-profile"), windows))]
-    let diagnostic_frames = Rc::new(std::cell::Cell::new(0_u64));
-    #[cfg(all(feature = "gui-stress", windows))]
-    let stress_graphics = Rc::new(RefCell::new(String::new()));
-    #[cfg(all(feature = "gui-stress", windows))]
-    let graphics = Rc::clone(&stress_graphics);
-    #[cfg(all(any(feature = "gui-stress", feature = "gui-profile"), windows))]
-    let count_frames = Rc::clone(&diagnostic_frames);
     let frame_state = Rc::clone(&state);
     let weak = window.as_weak();
     let reports_frames = window
@@ -1844,14 +2292,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .set_rendering_notifier(move |phase, _api| {
             if !matches!(phase, slint::RenderingState::AfterRendering) {
                 return;
-            }
-            #[cfg(all(any(feature = "gui-stress", feature = "gui-profile"), windows))]
-            count_frames.set(count_frames.get() + 1);
-            #[cfg(all(feature = "gui-stress", windows))]
-            {
-                if graphics.borrow().is_empty() {
-                    *graphics.borrow_mut() = format!("{_api:?}");
-                }
             }
             if let Some(state) = frame_state.borrow_mut().active_mut()
                 && state.first_raster_ready
@@ -1879,18 +2319,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .is_ok();
-    let latest_visible = Arc::new(RenderViewport::default());
+    // With our winit features only the GPU renderer accepts a frame notifier.
+    window.set_surface_effects(reports_frames);
+    let latest_visible = Arc::new(RenderViewport::new(None));
     let thumbnail_mailbox = Arc::new(thumbnails::Mailbox::default());
     window.set_thumbnail_row_height(thumbnails::ROW_HEIGHT);
     window.set_outline_row_height(outline_state::ROW_HEIGHT);
     window.set_comment_row_height(inspector::ROW_HEIGHT);
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerRequest>();
     markdown::setup(&window, &state, &latest_visible, &worker_tx);
+    split_view::install(&window, &state);
     let (result_tx, result_rx) = mpsc::sync_channel::<WorkerResponse>(32);
     let pending_close = Rc::new(RefCell::new(None::<CloseTarget>));
     recovery_ui::install(&window, &recovery_state, &worker_tx);
     edit_ui::install(&window, &state, &worker_tx);
     context_menu::install(&window, &state, &worker_tx);
+    margins::install(&window, &state);
     {
         let weak = window.as_weak();
         let st = Rc::clone(&state);
@@ -1997,6 +2441,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_saved_dark(prefs.dark);
                 ui.set_saved_tab_size(i32::from(prefs.tab_size));
                 ui.set_saved_accent(i32::from(prefs.accent));
+                if tabs.preferences.md_recover_drafts && !prefs.md_recover_drafts {
+                    markdown::drafts::disable(&mut tabs);
+                }
                 tabs.preferences = prefs;
                 runtime.borrow_mut().request_save();
                 reading_enabled.set(ui.get_settings_restore_tabs());
@@ -2389,16 +2836,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if matches!(
             event,
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
-        ) && weak
-            .upgrade()
-            .is_some_and(|ui| ui.get_desk_open() || ui.get_md_photo_open())
-        {
+        ) && weak.upgrade().is_some_and(|ui| {
+            ui.get_formula_open()
+                || ui.get_formula_mode()
+                || ui.get_desk_open()
+                || ui.get_md_diff_open()
+                || ui.get_md_photo_open()
+                || ui.get_md_switcher_open()
+        }) {
             return EventResult::Propagate;
         }
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(ui) = weak.upgrade()
-                    && !ui.get_md_token().is_empty()
+                    && (!ui.get_md_token().is_empty()
+                        || ui.get_compare_index() >= 0
+                        || ui.get_navigation_visible()
+                        || ui.get_project_open())
                 {
                     ui.set_md_pointer_x(position.x as f32 / ui.window().scale_factor());
                     ui.set_md_pointer(position.y as f32 / ui.window().scale_factor());
@@ -2420,6 +2874,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     && !ui.get_md_token().is_empty()
                     && (ui.get_md_menu_hot() || ui.get_md_menu_open())
                 {
+                    ui.set_side_focused(ui.get_over_side());
                     ui.set_md_menu_request(ui.get_md_menu_request().wrapping_add(1));
                     return EventResult::PreventDefault;
                 }
@@ -2433,7 +2888,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(ui) = weak.upgrade()
                     && !ui.get_md_token().is_empty()
                     && !ui.get_md_menu_open()
+                    && !ui.get_over_app_menu()
                 {
+                    ui.set_side_focused(ui.get_over_side());
                     ui.set_md_pressed(true);
                 }
             }
@@ -2469,6 +2926,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             WindowEvent::Focused(false) => {
                 if let Some(ui) = weak.upgrade() {
+                    ui.set_quote_drag(0);
+                    ui.set_quote_request(0);
                     ui.set_md_control(false);
                     ui.set_md_shift(false);
                     ui.set_md_pressed(false);
@@ -2495,6 +2954,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     use slint::winit_030::winit::keyboard::{Key, NamedKey};
                     let key = &event.logical_key;
                     let pressed = event.state.is_pressed();
+                    if pressed && ui.get_quote_drag() > 0 && *key == Key::Named(NamedKey::Escape) {
+                        ui.set_quote_drag(0);
+                        return EventResult::PreventDefault;
+                    }
+                    if (ui.get_formula_open() || ui.get_formula_mode())
+                        && !ui.get_confirm_close_open()
+                    {
+                        if *key == Key::Named(NamedKey::Escape) {
+                            if pressed && !event.repeat {
+                                ui.invoke_formula_action("cancel".into());
+                            }
+                            return EventResult::PreventDefault;
+                        }
+                        if ui.get_formula_open() {
+                            return EventResult::Propagate;
+                        }
+                    }
+                    // The focused picker owns editing, navigation and dismissal.
+                    // Do not let Ctrl+A, Enter or arrows reach the underlying tab.
+                    if (ui.get_md_switcher_open() || ui.get_md_diff_open())
+                        && !ui.get_confirm_close_open()
+                    {
+                        return EventResult::Propagate;
+                    }
+                    if ui.get_md_plan_dialog()
+                        && !ui.get_confirm_close_open()
+                        && !ui.get_app_menu_open()
+                    {
+                        if *key == Key::Named(NamedKey::Escape) {
+                            if pressed && !event.repeat {
+                                ui.invoke_md_plan(
+                                    ui.get_md_token(),
+                                    "cancel".into(),
+                                    0,
+                                    0,
+                                    0,
+                                    Default::default(),
+                                );
+                            }
+                            return EventResult::PreventDefault;
+                        }
+                        return EventResult::Propagate;
+                    }
                     if ui.get_md_photo_open() {
                         if *key == Key::Named(NamedKey::Escape) {
                             if pressed && !event.repeat {
@@ -2567,6 +3069,126 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let shortcut = |code| {
                             control && !shift && event.physical_key == PhysicalKey::Code(code)
                         };
+                        if !ui.get_recent_open()
+                            && !ui.get_md_token().is_empty()
+                            && (!ui.get_split() || ui.get_side_focused())
+                        {
+                            if control && shift && !ui.get_split() {
+                                let mode = match event.physical_key {
+                                    PhysicalKey::Code(KeyCode::Digit1) => Some(0),
+                                    PhysicalKey::Code(KeyCode::Digit2) => Some(1),
+                                    PhysicalKey::Code(KeyCode::Digit3) => Some(2),
+                                    _ => None,
+                                };
+                                if let Some(mode) = mode {
+                                    if pressed && !event.repeat {
+                                        ui.invoke_md_plan(
+                                            ui.get_md_token(),
+                                            "view".into(),
+                                            mode,
+                                            0,
+                                            0,
+                                            Default::default(),
+                                        );
+                                    }
+                                    return EventResult::PreventDefault;
+                                }
+                            }
+                            if ui.get_md_plan_mode() != 0 {
+                                if *key == Key::Named(NamedKey::Escape)
+                                    || (!control && *key == Key::Named(NamedKey::Enter))
+                                {
+                                    return EventResult::Propagate;
+                                }
+                                if shortcut(KeyCode::KeyY)
+                                    || (control
+                                        && event.physical_key == PhysicalKey::Code(KeyCode::KeyZ))
+                                {
+                                    if pressed && !event.repeat {
+                                        let cmd = if shift || shortcut(KeyCode::KeyY) {
+                                            "redo"
+                                        } else {
+                                            "undo"
+                                        };
+                                        ui.invoke_md_plan(
+                                            ui.get_md_token(),
+                                            cmd.into(),
+                                            0,
+                                            0,
+                                            0,
+                                            Default::default(),
+                                        );
+                                    }
+                                    return EventResult::PreventDefault;
+                                }
+                            }
+                            if shortcut(KeyCode::KeyG)
+                                || (control
+                                    && shift
+                                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyO))
+                            {
+                                if pressed && !event.repeat {
+                                    ui.invoke_md_action(
+                                        ui.get_md_token(),
+                                        (if shift { "nav-outline" } else { "nav-line" }).into(),
+                                        0,
+                                        0,
+                                        "".into(),
+                                        0,
+                                        0,
+                                    );
+                                }
+                                return EventResult::PreventDefault;
+                            }
+                            if ui.get_md_nav_open() {
+                                return EventResult::Propagate;
+                            }
+                            // Search the draft without leaving the editor. Reading retains
+                            // the shared document search, which uses rendered text offsets.
+                            let find_command = if shortcut(KeyCode::KeyH) {
+                                Some("find-replace")
+                            } else if shortcut(KeyCode::KeyF) && ui.get_md_editing() {
+                                Some("find-open")
+                            } else if ui.get_md_finder_open() && !control {
+                                match key {
+                                    Key::Named(NamedKey::Escape) => Some("find-close"),
+                                    Key::Named(NamedKey::F3) if shift => Some("find-prev"),
+                                    Key::Named(NamedKey::F3) => Some("find-next"),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            };
+                            if let Some(cmd) = find_command {
+                                if pressed && !event.repeat {
+                                    ui.invoke_md_action(
+                                        ui.get_md_token(),
+                                        cmd.into(),
+                                        0,
+                                        0,
+                                        "".into(),
+                                        0,
+                                        0,
+                                    );
+                                }
+                                return EventResult::PreventDefault;
+                            }
+                            if control
+                                && shift
+                                && event.physical_key == PhysicalKey::Code(KeyCode::KeyF)
+                            {
+                                if pressed && !event.repeat {
+                                    ui.invoke_md_text_search();
+                                }
+                                return EventResult::PreventDefault;
+                            }
+                            if shortcut(KeyCode::KeyP) {
+                                if pressed && !event.repeat {
+                                    ui.invoke_md_quick_open();
+                                }
+                                return EventResult::PreventDefault;
+                            }
+                        }
                         if control
                             && shift
                             && !alt_or_super
@@ -2621,7 +3243,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 EventResult::Propagate
                             };
                         }
-                        if !ui.get_md_token().is_empty() {
+                        if !ui.get_md_token().is_empty()
+                            && (!ui.get_split()
+                                || ui.get_side_focused()
+                                || (shortcut(KeyCode::KeyS)
+                                    && !ui.get_edit_open()
+                                    && !ui.get_edit_library_pdf()))
+                        {
+                            if ui.get_split() && shortcut(KeyCode::KeyF) {
+                                if pressed && !event.repeat {
+                                    ui.invoke_side_action(true);
+                                    ui.invoke_open_search();
+                                }
+                                return EventResult::PreventDefault;
+                            }
                             if *key == Key::Named(NamedKey::ContextMenu) {
                                 if pressed && !event.repeat {
                                     ui.set_md_menu_key(ui.get_md_menu_key().wrapping_add(1));
@@ -2648,7 +3283,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 && *key == Key::Named(NamedKey::Escape)
                                 && keyboard_tabs
                                     .borrow()
-                                    .active()
+                                    .shown_note()
                                     .and_then(|s| s.markdown.as_ref())
                                     .is_some_and(|n| n.has_selection())
                             {
@@ -2688,6 +3323,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                                 return EventResult::PreventDefault;
                             }
+                            if !ui.get_md_editing()
+                                && !ui.get_search_input_focused()
+                                && (shortcut(KeyCode::KeyY)
+                                    || (control
+                                        && event.physical_key == PhysicalKey::Code(KeyCode::KeyZ)))
+                            {
+                                if pressed && !event.repeat {
+                                    let redo = shift || shortcut(KeyCode::KeyY);
+                                    ui.invoke_md_action(
+                                        ui.get_md_token(),
+                                        (if redo { "task-redo" } else { "task-undo" }).into(),
+                                        0,
+                                        0,
+                                        "".into(),
+                                        0,
+                                        0,
+                                    );
+                                }
+                                return EventResult::PreventDefault;
+                            }
                             let save =
                                 control && event.physical_key == PhysicalKey::Code(KeyCode::KeyS);
                             let toggle = shortcut(KeyCode::KeyE)
@@ -2706,9 +3361,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                                 ui.invoke_md_save(shift);
                                             }
                                         });
-                                    } else if *key != Key::Named(NamedKey::Escape)
-                                        || !markdown::close_popup(&ui)
-                                    {
+                                    } else if *key == Key::Named(NamedKey::Escape) {
+                                        if !markdown::close_popup(&ui) {
+                                            if ui.get_reading_fullscreen() {
+                                                ui.invoke_toggle_reading();
+                                            } else {
+                                                ui.invoke_md_toggle();
+                                            }
+                                        }
+                                    } else {
                                         ui.invoke_md_toggle();
                                     }
                                 }
@@ -2732,7 +3393,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     };
                                 if let Some(steps) = steps {
                                     if pressed {
-                                        ui.invoke_change_zoom(steps);
+                                        if ui.get_split() {
+                                            ui.invoke_zoom_note(steps);
+                                        } else {
+                                            ui.invoke_change_zoom(steps);
+                                        }
                                     }
                                     return EventResult::PreventDefault;
                                 }
@@ -2847,9 +3512,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             },
                         ) {
                             Some(DialogAction::Cancel) => ui.invoke_confirm_close(false),
-                            Some(DialogAction::Toggle) => ui.invoke_step_close_focus(),
+                            Some(DialogAction::Toggle) => {
+                                ui.invoke_step_close_focus();
+                                if shift && ui.get_close_note_count() > 0 {
+                                    ui.invoke_step_close_focus();
+                                }
+                            }
                             Some(DialogAction::FocusContinue) => ui.invoke_focus_close_cancel(),
                             Some(DialogAction::FocusDiscard) => ui.invoke_focus_close_discard(),
+                            Some(DialogAction::Accept) if ui.get_close_save_focused() => {
+                                ui.invoke_save_before_close()
+                            }
                             Some(DialogAction::Accept) => {
                                 ui.invoke_confirm_close(ui.get_close_discard_focused())
                             }
@@ -2934,7 +3607,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if ui.get_thumbnail_dragging() {
                             ui.invoke_cancel_thumbnail_drag();
                         } else if ui.get_palette_open() {
-                            ui.set_palette_open(false);
+                            ui.invoke_dismiss_palette();
                         } else {
                             ui.invoke_tool_select(0);
                         }
@@ -2982,22 +3655,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             alt_or_super,
                         },
                         shortcuts::Context {
-                            has_document: ui.get_has_document()
+                            has_document: (ui.get_has_document() && !ui.get_side_focused())
                                 || (!ui.get_md_token().is_empty() && !ui.get_md_editing()),
                             text_input: ui.get_text_input_focused(),
                             search_input: ui.get_search_input_focused(),
-                            viewer: ui.get_viewer_focused(),
+                            viewer: ui.get_viewer_focused() && !ui.get_side_focused(),
                             author_picker: ui.get_author_filter_focused(),
                             format_picker: ui.get_edit_font_focused(),
                             search_open: ui.get_search_open(),
                             has_selection: ui.get_has_selection(),
-                            edit_mode: ui.get_edit_open(),
+                            edit_mode: ui.get_edit_open() && !ui.get_side_focused(),
+                            library_pdf: ui.get_edit_library_pdf() && !ui.get_side_focused(),
+                            pdf_history: ui.get_has_document()
+                                && !ui.get_side_focused()
+                                && (ui.get_edit_can_undo() || ui.get_edit_can_redo()),
                         },
                     )
                 {
                     if event.state.is_pressed() && (!event.repeat || action.repeats()) {
                         use shortcuts::Action;
                         match action {
+                            Action::SaveLibrary => ui.invoke_edit_save_library(),
                             Action::Open | Action::SaveCopy => {
                                 // The native dialog pumps Windows messages. Open
                                 // it after this Winit event hook has returned.
@@ -3031,7 +3709,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             Action::Zoom(steps) => ui.invoke_change_zoom(steps),
                             Action::FitWidth => ui.invoke_fit_zoom(ZoomMode::FitWidth),
                             Action::Scroll(command) => {
-                                if !ui.get_md_token().is_empty() {
+                                if !ui.get_md_token().is_empty()
+                                    && (!ui.get_split() || ui.get_side_focused())
+                                {
                                     use shortcuts::Scroll;
                                     let step = match command {
                                         Scroll::ScreenUp => -1,
@@ -3082,6 +3762,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     && !ui.get_settings_open()
                     && !ui.get_recent_open()
                     && !ui.get_recovery_open()
+                    && !ui.get_over_sidebar()
                     && (ui.get_has_document() || !ui.get_md_token().is_empty()) =>
             {
                 let steps = match delta {
@@ -3094,7 +3775,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
                 if steps != 0 {
-                    ui.invoke_change_zoom(steps.clamp(-6, 6));
+                    if ui.get_over_comparison() {
+                        ui.invoke_compare_zoom(steps.clamp(-6, 6));
+                    } else if ui.get_over_side() {
+                        ui.invoke_zoom_note(steps.clamp(-6, 6));
+                    } else {
+                        ui.invoke_change_zoom(steps.clamp(-6, 6));
+                    }
                 }
                 return EventResult::PreventDefault;
             }
@@ -3144,12 +3831,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 && let Ok(index) = usize::try_from(index)
             {
                 if let Some(s) = tabs.session_at(index)
-                    && (s.editor.at_risk() || s.context.at_risk() || s.markdown.as_ref().is_some_and(|n|n.dirty()))
+                    && (s.editor.at_risk()
+                        || s.context.at_risk()
+                        || s.markdown.as_ref().is_some_and(|n| n.dirty()))
                 {
-                    confirm_closing(&ui, &pending, CloseTarget::Tab(s.generation));
-                    if s.markdown.is_some(){
-                        ui.set_confirm_close_text(format!("В заметке «{}» есть несохранённые изменения. Чтобы сохранить их, продолжите работу и нажмите Ctrl+S.",s.path.file_name().unwrap_or_default().to_string_lossy()).into());
-                    }
+                    ask_before_closing(&ui, &pending, &tabs, CloseTarget::Tab(s.generation));
                     return;
                 }
                 close_tab_now(&ui, &mut tabs, &visible, &tx, index);
@@ -3164,7 +3850,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let reading_enabled = Rc::clone(&reading_enabled);
         window.window().on_close_requested(move || {
             if let Some(ui) = weak.upgrade()
-                && ui.get_recovery_busy()
+                && (ui.get_recovery_busy() || ui.get_confirm_close_open())
             {
                 return slint::CloseRequestResponse::KeepWindowShown;
             }
@@ -3173,6 +3859,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_tab_menu_open(false);
                 ui.set_about_open(false);
                 ui.set_settings_open(false);
+                ui.set_md_switcher_open(false);
+                if ui.get_md_diff_open() {
+                    ui.invoke_md_diff_action("close".into());
+                }
                 let mut tabs = st.borrow_mut();
                 tabs.capture_preferences();
                 settings_ui::capture_window(&ui, &mut tabs.preferences);
@@ -3180,10 +3870,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if st.borrow().has_unsaved_edits()
                 && let Some(ui) = weak.upgrade()
             {
-                confirm_closing(&ui, &pending, CloseTarget::Window);
-                if st.borrow_mut().sessions_mut().any(|s|s.markdown.as_ref().is_some_and(|n|n.dirty())){
-                    ui.set_confirm_close_text("Есть несохранённые заметки Markdown. При выходе их изменения и черновики PDF будут потеряны. Сохраните заметки через Ctrl+S, копии PDF через Ctrl+Shift+S.".into());
-                }
+                ask_before_closing(&ui, &pending, &st.borrow(), CloseTarget::Window);
+                slint::CloseRequestResponse::KeepWindowShown
+            } else if !library::confirm_exit() {
                 slint::CloseRequestResponse::KeepWindowShown
             } else {
                 *exit_reading.borrow_mut() =
@@ -3200,13 +3889,77 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let visible = Arc::clone(&latest_visible);
         let exit_reading = Rc::clone(&exit_reading);
         let reading_enabled = Rc::clone(&reading_enabled);
+        let save_state = st.clone();
+        let save_ui = weak.clone();
+        let save_pending = pending.clone();
+        window.on_save_before_close(move || {
+            let Some(ui) = save_ui.upgrade() else { return };
+            let Some(target) = *save_pending.borrow() else {
+                return;
+            };
+            if !ui.get_confirm_close_open()
+                || ui.get_close_note_count() == 0
+                || ui.get_close_saving()
+            {
+                return;
+            }
+            ui.set_close_saving(true);
+            let notes = closing_notes(&save_state.borrow(), target);
+            for (id, name) in notes {
+                match markdown::save_note(&ui, &save_state, id, false) {
+                    Ok(true) => {}
+                    result => {
+                        ui.set_close_saving(false);
+                        ui.invoke_confirm_close(false);
+                        if let Err(e) = result {
+                            markdown::error(format!("Не удалось сохранить «{name}». {e}"));
+                        }
+                        return;
+                    }
+                }
+            }
+            ui.set_close_saving(false);
+            // A native dialog can pump window messages. Never discard newer changes.
+            if !closing_notes(&save_state.borrow(), target).is_empty() {
+                ui.invoke_confirm_close(false);
+                return;
+            }
+            ui.invoke_confirm_close(true);
+        });
         window.on_confirm_close(move |accepted| {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
+            if ui.get_close_saving() {
+                return;
+            }
+            if accepted
+                && ui.get_close_note_count() > 0
+                && matches!(*pending.borrow(), Some(CloseTarget::Window))
+                && st
+                    .borrow_mut()
+                    .sessions_mut()
+                    .any(|s| s.editor.at_risk() || s.context.at_risk())
+            {
+                // Markdown decisions cannot implicitly discard a PDF draft.
+                confirm_closing(&ui, &pending, CloseTarget::Window);
+                if !closing_notes(&st.borrow(), CloseTarget::Window).is_empty() {
+                    ui.set_confirm_close_text(
+                        format!(
+                            "При выходе заметки будут закрыты без сохранения. {}",
+                            ui.get_confirm_close_text()
+                        )
+                        .into(),
+                    );
+                }
+                return;
+            }
             ui.set_confirm_close_open(false);
             let target = pending.borrow_mut().take();
             if accepted {
+                if matches!(target, Some(CloseTarget::Window)) && !library::confirm_exit() {
+                    return;
+                }
                 let mut tabs = st.borrow_mut();
                 match target {
                     Some(CloseTarget::Tab(id)) => {
@@ -3303,12 +4056,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     open_path(&ui, &recent_state, &recent_tx, &recent_visible, path);
                     ui.invoke_focus_document();
                 }
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    ui.set_recent_error(format!("Нет доступа к файлу.\n{}", name).into())
-                }
-                _ => {
-                    ui.set_recent_error(format!("Файла больше нет по этому пути.\n{}", name).into())
-                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => ui.set_recent_error(
+                    format!("Нет доступа к файлу.\n{}", win_path::display_path(&path)).into(),
+                ),
+                _ => ui.set_recent_error(
+                    format!(
+                        "Файла больше нет по этому пути.\n{}",
+                        win_path::display_path(&path)
+                    )
+                    .into(),
+                ),
             }
         });
         window.on_choose_file(move || {
@@ -3407,273 +4164,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    {
-        let weak = window.as_weak();
-        let st = Rc::clone(&state);
-        window.on_toggle_thumbnails(move || {
-            if let Some(ui) = weak.upgrade()
-                && let Some(session) = st.borrow_mut().active_mut()
-                && session.count > 0
-            {
-                let open = !session.thumbnails.open || session.outline.showing;
-                set_navigation(&ui, session, false, open);
-            }
-        });
-    }
-    {
-        let weak = window.as_weak();
-        let st = Rc::clone(&state);
-        window.on_move_thumbnail(move |from, gap| {
-            if let Some(ui) = weak.upgrade()
-                && let Some(s) = st.borrow_mut().active_mut()
-                && s.format == Some(DocumentFormat::Pdf)
-            {
-                if from == -1 {
-                    s.thumbnails.order.clear();
-                } else if let (Ok(from), Ok(gap)) = (usize::try_from(from), usize::try_from(gap)) {
-                    s.thumbnails.move_before(s.count, from, gap);
-                }
-                show_thumbnail_order(&ui, s);
-            }
-        });
-    }
-    {
-        let weak = window.as_weak();
-        let st = Rc::clone(&state);
-        window.on_use_thumbnail(move |index| {
-            if let Some(ui) = weak.upgrade()
-                && let Ok(index) = usize::try_from(index)
-                && let Some(session) = st.borrow_mut().active_mut()
-                && index < session.count
-            {
-                if index + 1 != session.current_page {
-                    navigation::record(session, &ui);
-                }
-                session.go_to(index);
-                ui.invoke_focus_document();
-            }
-        });
-    }
-
-    {
-        let weak = window.as_weak();
-        let st = Rc::clone(&state);
-        window.on_open_outline(move || {
-            if let Some(ui) = weak.upgrade()
-                && let Some(session) = st.borrow_mut().active_mut()
-                && session.count > 0
-            {
-                let open = !session.thumbnails.open || !session.outline.showing;
-                set_navigation(&ui, session, true, open);
-            }
-        });
-    }
-    {
-        let weak = window.as_weak();
-        let st = Rc::clone(&state);
-        window.on_close_navigation(move || {
-            if let Some(ui) = weak.upgrade()
-                && let Some(session) = st.borrow_mut().active_mut()
-            {
-                let outline = session.outline.showing;
-                set_navigation(&ui, session, outline, false);
-            }
-        });
-    }
-    {
-        let st = Rc::clone(&state);
-        window.on_toggle_outline(move |id| {
-            if let Ok(id) = usize::try_from(id)
-                && let Some(session) = st.borrow_mut().active_mut()
-                && session.outline.showing
-                && session.thumbnails.open
-            {
-                session.outline.toggle(id);
-            }
-        });
-    }
-    {
-        let weak = window.as_weak();
-        let st = Rc::clone(&state);
-        window.on_use_outline(move |id| {
-            if let Some(ui) = weak.upgrade()
-                && let Ok(id) = usize::try_from(id)
-                && let Some(session) = st.borrow_mut().active_mut()
-                && session.outline.showing
-                && session.thumbnails.open
-                && let Some(page) = session
-                    .outline
-                    .activate(id)
-                    .filter(|page| *page < session.count)
-            {
-                navigation::record(session, &ui);
-                session.jump_to = Some(page);
-                session.jump_rect = None;
-                ui.invoke_focus_document();
-            }
-        });
-    }
-
-    {
-        let weak = window.as_weak();
-        let st = Rc::clone(&state);
-        window.on_toggle_inspector(move || {
-            if let Some(ui) = weak.upgrade()
-                && let Some(session) = st.borrow_mut().active_mut()
-                && session.count > 0
-            {
-                let (open, comments) = (!session.inspector.open, session.inspector.comments);
-                set_inspector(&ui, session, open, comments);
-            }
-        });
-    }
-    {
-        let weak = window.as_weak();
-        let st = Rc::clone(&state);
-        window.on_inspector_mode(move |comments| {
-            if let Some(ui) = weak.upgrade()
-                && let Some(session) = st.borrow_mut().active_mut()
-                && session.count > 0
-            {
-                set_inspector(&ui, session, true, comments);
-            }
-        });
-    }
-    {
-        let weak = window.as_weak();
-        let st = Rc::clone(&state);
-        window.on_close_inspector(move || {
-            if let Some(ui) = weak.upgrade()
-                && let Some(session) = st.borrow_mut().active_mut()
-            {
-                let comments = session.inspector.comments;
-                set_inspector(&ui, session, false, comments);
-            }
-        });
-    }
-    {
-        let st = Rc::clone(&state);
-        window.on_refresh_inspector(move || {
-            if let Some(session) = st.borrow_mut().active_mut()
-                && session.inspector.open
-            {
-                if session.format == Some(DocumentFormat::Djvu) && session.inspector.comments {
-                    session.context.refresh_local();
-                }
-                session.inspector.refresh();
-            }
-        });
-    }
-    {
-        let weak = window.as_weak();
-        let st = Rc::clone(&state);
-        window.on_choose_author(move |index| {
-            if let Some(ui) = weak.upgrade()
-                && let Ok(index) = usize::try_from(index)
-                && let Some(session) = st.borrow_mut().active_mut()
-                && session.inspector.open
-                && session.inspector.comments
-                && session.format == Some(DocumentFormat::Pdf)
-            {
-                let state = &mut session.inspector;
-                if !state.restore && state.visible_selection().is_some() {
-                    state.detail_scroll = (-ui.get_detail_scroll_y()).max(0.0);
-                }
-                state.choose_author(index);
-            }
-        });
-    }
-    {
-        let weak = window.as_weak();
-        let st = Rc::clone(&state);
-        window.on_show_replies(move |open| {
-            if let Some(session) = st.borrow_mut().active_mut()
-                && session.inspector.open
-                && session.inspector.comments
-                && session.inspector.visible_selection().is_some()
-            {
-                session.inspector.show_replies(open);
-                if let Some(ui) = weak.upgrade() {
-                    ui.invoke_focus_document();
-                }
-            }
-        });
-    }
-    {
-        let weak = window.as_weak();
-        let st = Rc::clone(&state);
-        window.on_use_comment(move |id, target| {
-            if let Some(ui) = weak.upgrade()
-                && let Some(session) = st.borrow_mut().active_mut()
-                && session.inspector.open
-                && session.inspector.comments
-                && let Some(id) = (match target {
-                    CommentTarget::Card | CommentTarget::Replies => usize::try_from(id).ok(),
-                    CommentTarget::Parent => session.inspector.follow_reply(),
-                    CommentTarget::Child => usize::try_from(id)
-                        .ok()
-                        .and_then(|i| session.inspector.follow_child(i)),
-                })
-                && session
-                    .inspector
-                    .review
-                    .includes(&session.inspector.scan.records, id)
-                && let Some(record) = session.inspector.scan.records.get(id)
-                && record.page < session.count
-            {
-                let (page, rect) = (record.page, record.rect);
-                if page + 1 != session.current_page {
-                    navigation::record(session, &ui);
-                }
-                session.jump_to = Some(page);
-                session.jump_rect = rect;
-                session.inspector.select(id);
-                if target == CommentTarget::Replies {
-                    session.inspector.show_replies(true);
-                }
-                session.inspector.shell_scroll = ui.get_inspector_detail_reveal().max(0.0);
-                ui.set_detail_scroll_y(0.0);
-                ui.set_inspector_scroll_y(-session.inspector.shell_scroll);
-                ui.invoke_focus_document();
-            }
-        });
-    }
-    {
-        let st = Rc::clone(&state);
-        window.on_copy_inspector(move || {
-            if let Some(session) = st.borrow_mut().active_mut()
-                && session.inspector.open
-            {
-                let text = if session.inspector.comments {
-                    let Some(record) = session
-                        .inspector
-                        .visible_selection()
-                        .and_then(|id| session.inspector.scan.records.get(id))
-                    else {
-                        return;
-                    };
-                    if record.contents.is_empty() {
-                        return;
-                    }
-                    record.contents.clone()
-                } else {
-                    property_pairs(session)
-                        .into_iter()
-                        .map(|(label, value)| format!("{label}: {value}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                let notice = match arboard::Clipboard::new()
-                    .and_then(|mut clipboard| clipboard.set_text(text))
-                {
-                    Ok(()) => "Скопировано в буфер обмена",
-                    Err(_) => "Буфер обмена недоступен. Повторите попытку.",
-                };
-                session.inspector.notice = Some(notice.into());
-                session.inspector.dirty = true;
-            }
-        });
-    }
+    install_navigation(&window, Rc::clone(&state));
+    install_inspector(&window, Rc::clone(&state));
 
     // Poll two MPSC channels from the Slint event thread. This avoids passing
     // non-Send Slint models into the document worker and avoids UI blocking.
@@ -3691,6 +4183,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // show() and zero-delay timers may run before Winit creates its window.
     // Retry briefly at startup, then leave all later user resizes alone.
     let mut initial_size_attempts = 10;
+    let mut worker_lost = false;
+    let requests = owner.clone();
+    let mut next_request = Instant::now();
+    let mut forwarded = std::collections::VecDeque::new();
     timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
         let Some(ui) = weak_for_timer.upgrade() else {
             return;
@@ -3701,23 +4197,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 initial_size_attempts = 0;
             }
         }
+        library_writer.poll(&ui);
         if let Some(path)=recovery_tick.borrow_mut().poll(&ui){open_path(&ui,&st,&tx,&newest,path);ui.invoke_focus_document();}
         ui.set_compact(ui.get_layout_width() < 1000.0);
         ui.set_edit_panel_limit((ui.get_layout_height() * 0.38).clamp(100.0, 250.0));
-        // Winit emits one event per file. Open the first supported file in the batch.
-        let mut dropped = drop_rx.try_iter();
-        if let Some(path) = dropped.find(|path| is_document_path(path))
+        let can_open = !ui.get_formula_open() && !ui.get_formula_mode() && !ui.get_md_photo_open()
             && !ui.get_desk_open()
+            && !ui.get_md_switcher_open() && !ui.get_md_diff_open()
             && !ui.get_app_menu_open() && !ui.get_tab_menu_open() && !ui.get_about_open()
             && !ui.get_confirm_close_open()
             && !ui.get_note_open() && !ui.get_delete_note_open()
             && !ui.get_settings_open()
-            && !ui.get_recovery_open()
+            && !ui.get_recovery_open();
+        if let Some(queue) = &requests
+            && forwarded.is_empty() && Instant::now() >= next_request
+        {
+            next_request = Instant::now() + Duration::from_millis(180);
+            match queue.take() {
+                Ok(Some(paths)) => {
+                    ui.window().with_winit_window(|native| {
+                        native.set_minimized(false);
+                        native.focus_window();
+                    });
+                    forwarded.extend(paths);
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    next_request = Instant::now() + Duration::from_secs(5);
+                    ui.set_status_alert(true);
+                    ui.set_status_text("Не удалось получить файлы из другого запуска Digamma.".into());
+                }
+            }
+        }
+        if can_open && let Some(path) = forwarded.pop_front() {
+            open_path(&ui, &st, &tx, &newest, path);
+        }
+        // Winit emits one event per file. Open the first supported file in the batch.
+        let mut dropped = drop_rx.try_iter();
+        if let Some(path) = dropped.find(|path| is_document_path(path)) && can_open
         {
             dropped.for_each(drop);
             open_path(&ui, &st, &tx, &newest, path);
         }
+        if ui.get_md_diff_open() {
+            markdown::poll_diff(&ui, &st);
+        }
         markdown::refresh_links(&ui, &mut st.borrow_mut());
+        if record_reading {
+            markdown::drafts::tick(&ui, &mut st.borrow_mut());
+        }
+        split_view::tick(&ui, &mut st.borrow_mut(), &tx, &newest);
+        if ui.get_split()
+            && let Some(n) = st.borrow_mut().shown_note_mut().and_then(|s| s.markdown.as_mut())
+        {
+            n.tick(&ui);
+        }
         if let Some(session) = st.borrow_mut().active_mut() {
             if let Some(note) = &mut session.markdown {
                 note.tick(&ui);
@@ -3798,11 +4332,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if poll_started.elapsed() > Duration::from_millis(6) {
                 break;
             }
-            let Ok(message) = result_rx.try_recv() else {
-                break;
+            let message = match result_rx.try_recv() {
+                Ok(message) => message,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if !std::mem::replace(&mut worker_lost, true) {
+                        rfd::MessageDialog::new()
+                            .set_title("Digamma")
+                            .set_description("Обработчик PDF и DjVu остановился. Сохраните заметки Markdown (Ctrl+S) и перезапустите Digamma. Проверьте раздел «Восстановление PDF» для подтверждённых правок.")
+                            .set_level(rfd::MessageLevel::Error)
+                            .show();
+                    }
+                    break;
+                }
             };
             let mut tabs = st.borrow_mut();
             let generation = message.generation();
+            let secondary = tabs.comparison().is_some_and(|c| c.generation == generation);
             let active = tabs
                 .active()
                 .is_some_and(|session| session.generation == generation);
@@ -3987,32 +4533,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .map(|(index, size)| blank_row(index, size))
                             .collect::<Vec<_>>(),
                     ));
-                    // Restore OCR text saved for this document earlier. The
-                    // sidecar keys on path, size and mtime, so an edited book
-                    // simply yields an empty cache.
-                    let mut restored_pages = 0usize;
-                    if let Ok(stored) = crate::ocr_store::load(&s.resolved_path)
-                        && !stored.pages.is_empty()
-                    {
-                        restored_pages = stored.pages.len();
-                        let outline = crate::outline_from_text::compose_from_stored(&stored, count);
-                        for (page, layout) in stored.layouts {
-                            s.selection.ocr.insert(page, layout);
-                        }
-                        if !outline.nodes.is_empty() {
-                            s.outline.replace_synthesized(outline);
-                        }
-                    }
+                    ocr_ui::restore(s);
                     if active {
                         show_session(&ui, s);
-                        if restored_pages > 0 {
-                            ui.set_ocr_notice(
-                                format!(
-                                    "Восстановлен текст {restored_pages} страниц из профиля"
-                                )
-                                .into(),
-                            );
-                        }
                         update_viewport(s, &ui, &tx, &newest);
                     }
                 }
@@ -4022,7 +4545,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     page,
                     ..
                 } => {
-                    if !finish_pending(s, index, request) || !active || !s.visible.contains(&index)
+                    if !finish_pending(s, index, request) || !(active || secondary) || !s.visible.contains(&index)
                     {
                         continue;
                     }
@@ -4049,6 +4572,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     s.failed_rasters.remove(&index);
                     trim_cache(s);
                     s.first_raster_ready = true;
+                    if secondary {
+                        continue;
+                    }
                     if !reports_frames && let Some(started) = s.open_started.take() {
                         s.open_timing = format!(
                             "{}: {:.0} мс",
@@ -4069,6 +4595,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         )
                         .into(),
                     );
+                }
+                WorkerResponse::DocumentFailed { .. } => {
+                    // The worker has discarded just this reader. Reopening is
+                    // an explicit user action with a fresh ticket and identity.
+                    let mut failed = DocumentSession::open(s.path.clone(), s.generation);
+                    failed.version.close();
+                    settings::View::capture(s).apply(&mut failed);
+                    failed.reading_restore = Some(reading_session::Anchor::capture(s));
+                    failed.side_note = s.side_note;
+                    failed.open_error = Some(if s.format == Some(DocumentFormat::Pdf) {
+                        "Сбой вкладки. Проверьте «Восстановление PDF» и сохранённые копии. Открыть заново — Ctrl+O.".into()
+                    } else {
+                        "Сбой вкладки. Откройте книгу заново через Ctrl+O.".into()
+                    });
+                    *s = failed;
+                    if active {
+                        show_active_tab(&ui, &tabs, &newest);
+                    } else {
+                        show_tab_strip(&ui, &tabs);
+                    }
                 }
                 WorkerResponse::OpenFailed { message, .. } => {
                     s.format = None;
@@ -4105,66 +4651,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if changed {
                 show_tab_strip(&ui, &tabs);
             }
+            tabs.advance_restore(&tx, reports_frames);
         }
     });
 
     window.show()?;
-    #[cfg(all(feature = "gui-profile", windows))]
-    let profile = gui_profile::start(
-        &window,
-        Rc::clone(&state),
-        Rc::clone(&diagnostic_frames),
-        reports_frames,
-    )?;
-    #[cfg(all(feature = "gui-stress", windows))]
-    let stress = gui_stress::start(
-        &window,
-        Rc::clone(&state),
-        worker_tx.clone(),
-        Arc::clone(&latest_visible),
-        diagnostic_frames,
-        stress_graphics,
-        reports_frames,
-    )?;
-    if record_reading && reading_boot.enabled {
-        let mut restored_indices = Vec::new();
-        for bookmark in &reading_boot.tabs {
-            open_path(
-                &window,
-                &state,
-                &worker_tx,
-                &latest_visible,
-                PathBuf::from(&bookmark.path),
-            );
-            let restored = state.borrow().index_for_path(Path::new(&bookmark.path));
-            if let Some(session) = state
-                .borrow_mut()
-                .active_mut()
-                .filter(|_| restored.is_some())
-            {
-                session.restored_on_startup = true;
-                bookmark.view.apply(session);
-                session.reading_restore = Some(bookmark.anchor);
-            }
-            restored_indices.push(restored);
-        }
-        if let Some(active) = reading_boot
-            .active
-            .and_then(|i| restored_indices.get(i).copied().flatten())
-        {
-            select_tab(&window, &mut state.borrow_mut(), &latest_visible, active);
-        }
-        show_active_tab(&window, &state.borrow(), &latest_visible);
-    }
-    #[cfg(not(all(feature = "gui-stress", windows)))]
-    if let Some(path) = std::env::args_os().nth(1) {
-        open_path(
-            &window,
-            &state,
-            &worker_tx,
-            &latest_visible,
-            PathBuf::from(path),
+    #[cfg(windows)]
+    if !markdown::drafts::install_session_end(&window, &state) {
+        window.set_status_alert(true);
+        window.set_status_text(
+            "Windows не сообщит о завершении сеанса. Сохраняйте заметки через Ctrl+S.".into(),
         );
+    }
+    if record_reading && reading_boot.enabled {
+        let mut active = None;
+        let mut missing_notes = 0;
+        for (i, bookmark) in reading_boot.tabs.iter().enumerate() {
+            let path = Path::new(&bookmark.path);
+            if markdown::supported(path)
+                && markdown::open(&window, &state, &latest_visible, Some(path.into())).is_err()
+            {
+                missing_notes += 1;
+                continue;
+            }
+            let index = state.borrow_mut().restore_tab(bookmark);
+            if Some(i) == reading_boot.active {
+                active = Some(index);
+            }
+        }
+        let mut tabs = state.borrow_mut();
+        if tabs.len() > 0 {
+            tabs.select(active.unwrap_or(0));
+            tabs.advance_restore(&worker_tx, reports_frames);
+        }
+        show_active_tab(&window, &tabs, &latest_visible);
+        if missing_notes > 0 {
+            window.set_status_alert(true);
+            window.set_status_text(
+                format!("Не удалось открыть заметки Markdown ({missing_notes})").into(),
+            );
+        }
+    }
+    for path in requested {
+        open_path(&window, &state, &worker_tx, &latest_visible, path);
+    }
+    if record_reading {
+        markdown::drafts::restore(&window, &mut state.borrow_mut(), &latest_visible);
     }
     recovery_state.borrow_mut().poll(&window);
     if window.get_recovery_count() > 0 {
@@ -4183,10 +4715,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         reading_boot
     };
     reading_io.borrow_mut().finish(&reading_final);
-    #[cfg(all(feature = "gui-profile", windows))]
-    profile.finish()?;
-    #[cfg(all(feature = "gui-stress", windows))]
-    stress.finish()?;
     let _ = worker_tx.send(WorkerRequest::Stop);
     let _ = document_thread.join();
     recovery_io.finish();

@@ -249,10 +249,17 @@ impl Font {
     }
     pub fn qualify(&self, expected: &str, replacement: &str, cancel: &AtomicBool) -> Result<()> {
         let Some(map) = &self.map else {
-            return require(
-                expected.is_ascii() && replacement.is_ascii(),
-                "russian_requires_embedded_font",
-            );
+            if let Some(c) = expected
+                .chars()
+                .chain(replacement.chars())
+                .find(|c| !c.is_ascii())
+            {
+                return Err(Error::detail(
+                    "russian_requires_embedded_font",
+                    format!("U+{:04X}", u32::from(c)),
+                ));
+            }
+            return Ok(());
         };
         let face = ttf_parser::Face::parse(&self.program, 0)
             .map_err(|_| Error::new("unreadable_truetype_program"))?;
@@ -264,10 +271,9 @@ impl Font {
                     format!("U+{:04X}", u32::from(c)),
                 )
             })?;
-            let glyph = face
-                .glyph_index(c)
-                .filter(|id| id.0 != 0)
-                .ok_or_else(|| Error::new("missing_glyphs"))?;
+            let glyph = face.glyph_index(c).filter(|id| id.0 != 0).ok_or_else(|| {
+                Error::detail("missing_glyphs", format!("U+{:04X}", u32::from(c)))
+            })?;
             require(glyph.0 == *cid, "cid_to_glyph_disagrees_with_font_cmap")?;
             require(!face.is_color_glyph(glyph), "colored_glyph_requires_audit")?;
             let advance = face

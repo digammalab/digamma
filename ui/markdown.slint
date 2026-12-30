@@ -1,20 +1,24 @@
 import { MarkdownTools } from "markdown-tools.slint";
 import { Desk } from "desk.slint";
-import { Button, Tool, CopyTool, FindTool, EditTool, ZoomTools, Divider } from "controls.slint";
+import { Button, Tool, CopyTool, FindTool, EditTool, ZoomTools, Divider, CommandBar, PaneCorners, SaveState } from "controls.slint";
 import { Theme } from "theme.slint";
 import { MarkdownMenu } from "markdown-menu.slint";
-import { TextEdit, ListView } from "std-widgets.slint";
+import { MdHeading, MdOutline } from "md-outline.slint";
+import { DraftFind, FindBar } from "md-find.slint";
+import { PlanData, PlanForm } from "md-planner-model.slint";
+import { Planner } from "md-planner.slint";
+import { ScrollView, ListView } from "std-widgets.slint";
 
 export struct InkRun {
     file: bool,
-    start: int, end: int, letters: int, value: string,
+    start: int, end: int, letters: int, value: string, code-start: int, code-end: int,
     strong: bool, italic: bool, strike: bool, code: bool, link: bool, marker: bool, shade: int,
 }
 
 export struct NotePhoto { src: string, width: int, alt: string, caption: string, syntax: string, start: int, wiki: bool }
 export struct PhotoView { picture: image, error: string }
 export struct NoteMark { start: int, end: int, index: int }
-export struct NoteCell { link-source: string, marks: [NoteMark], photos: [NotePhoto], display-bytes: int, hard-wrap: bool, formula: string, formula-offset: int, raw: string, value: string, styled: styled-text, rich: bool, align: int, start: int, bytes: int, prefix: string }
+export struct NoteCell { link-source: string, marks: [NoteMark], photos: [NotePhoto], display-bytes: int, formula: string, formula-offset: int, raw: string, value: string, styled: styled-text, styled-dark: styled-text, rich: bool, align: int, start: int, bytes: int, prefix: string }
 export struct SciencePart {
     file: bool, file-icon: bool,
     text: string, picture: image, url: string, strong: bool, italic: bool, strike: bool, mono: bool,
@@ -23,23 +27,34 @@ export struct SciencePart {
 }
 export struct SciencePreview { cursor-x: float, cursor-y: float, height: float, parts: [SciencePart], error: string }
 export struct NoteBlock {
+    list-item: bool, task-state: int, task-prefix: string, task-slot: string, task-offset: int, task-number: string,
+    code-head: bool, code-tail: bool, language: string, lex-state: int,
     meta: int, meta-key: string, meta-value: string, meta-tags: [string],
     science: string, body: string, covered: bool, math-first: int, math-last: int,
     raw: string, value: string, rich: bool, level: int, code: bool, muted: bool,
     cells: [NoteCell], table: bool, header: bool, divider: bool, fence: bool, rule: bool,
     quotes: int, callout: int, tone: int, outer: int, head: bool, fold: int, hidden: bool,
+    section-end: int, section-folded: bool,
 }
 export struct MarkdownTab {
+    disk-warning: string, can-reload: bool,
+    plan: PlanData,
+    words: int,
+    finder: DraftFind,
     file-path: string, token: string, initial: string, editing: bool, dirty: bool, status: string, blocks: [NoteBlock],
     precise: bool, first-byte: int, last-byte: int,
     marked: bool, origin: int, tip: int, range-text: string,
     refs-open: bool, report: string, references: [string], root-label: string, custom-root: bool,
     choices: [string], choice: int, hint: string,
     scroll-id: int, scroll-step: int,
-    source: bool, select-all: bool, row: int, col: int, caret: int, anchor: int, serial: int,
+    nav-mode: int, nav-id: int, nav-jump: int, nav-line: int, nav-index: int, nav-items: [MdHeading],
+    nav-tasks-done: int, nav-tasks-total: int, nav-open-only: bool,
+    has-sections: bool, folded-sections: int,
+    source: bool, source-caret: int, select-all: bool, row: int, col: int, caret: int, anchor: int, serial: int,
 }
 
 component ScienceFigure inherits Rectangle {
+    in property <bool> passive;
     in property <SciencePreview> drawing;
     in property <string> fallback;
     in property <string> family: "Segoe UI";
@@ -52,8 +67,8 @@ component ScienceFigure inherits Rectangle {
     callback pick(SciencePart, float);
     callback link(string);
     height: drawing.error != "" ? problem.preferred-height + 10px : drawing.height * 1px;
-    border-radius: 6px; background: drawing.error == "" ? transparent : Theme.panel;
     clip: true;
+    if root.drawing.error != "" : Rectangle { background: Theme.panel; border-radius: 6px; }
     problem := Text {
         visible: root.drawing.error != "";
         x: 8px; width: max(1px,parent.width - 16px); y: 5px;
@@ -63,7 +78,7 @@ component ScienceFigure inherits Rectangle {
     for part in root.drawing.parts : Rectangle {
         x: round(part.left * 1px / 1phx) * 1phx; y: round(part.top * 1px / 1phx) * 1phx;
         width: part.w * 1px; height: part.h * 1px;
-        background: part.mono ? Theme.selected : transparent; border-radius: 3px;
+        background: part.mono ? Theme.row : transparent; border-radius: 3px;
         if part.file-icon : Image {
             x: 0px; y: (parent.height - root.size)/2; width: root.size; height: root.size;
             source: @image-url("icons/file.svg"); colorize: Theme.accent;
@@ -73,16 +88,16 @@ component ScienceFigure inherits Rectangle {
             text: part.text; width: max(0px,parent.width - self.x); height: parent.height;
             font-size: root.size; font-family: part.mono ? "Consolas" : root.family;
             font-weight: part.strong ? 700 : 400; font-italic: part.italic;
-            color: part.url != "" ? Theme.accent : Theme.text; vertical-alignment: center;
+            color: part.url != "" ? Theme.accent : Theme.md-ink; vertical-alignment: center;
         }
         if part.text == "" : Image {
-            source: part.picture; colorize: part.density > 0 ? Theme.text : transparent; image-fit: contain; width: parent.width; height: parent.height;
+            source: part.picture; colorize: part.density > 0 ? Theme.md-ink : transparent; image-fit: contain; width: parent.width; height: parent.height;
         }
         if part.strike || (part.url != "" && !part.file) : Rectangle {
             height: 1px; y: part.strike ? parent.height * 0.53 : parent.height - 2px;
-            background: part.strike ? Theme.text : Theme.accent;
+            background: part.strike ? Theme.md-ink : Theme.accent;
         }
-        if part.file && part.url != "" && !root.editable : focus := FocusScope {
+        if !root.passive && part.file && part.url != "" && !root.editable : focus := FocusScope {
             accessible-role: button; accessible-label: part.text;
             key-pressed(ev) => {
                 if ev.text == Key.Return || ev.text == Key.Space {root.link(part.url); return accept;}
@@ -96,7 +111,7 @@ component ScienceFigure inherits Rectangle {
             if focus.has-focus || hot.has-hover || focus.under-pointer : Rectangle { height: 1px; y: parent.height - 2px; background: Theme.accent; }
             hot := TouchArea {enabled:root.allow-link-click; mouse-cursor: pointer; clicked => {root.link(part.url);} }
         }
-        if (part.url != "" && !part.file) || root.editable : TouchArea {
+        if !root.passive && ((part.url != "" && !part.file) || root.editable) : TouchArea {
             enabled: root.editable || root.allow-link-click;
             mouse-cursor: root.editable && part.text != "" ? text : pointer;
             clicked => {
@@ -107,7 +122,7 @@ component ScienceFigure inherits Rectangle {
     }
     if root.cursor : Rectangle {
         x: root.drawing.cursor-x * 1px; y: root.drawing.cursor-y * 1px;
-        height: root.size * 1.15; width: 1px; background: Theme.text;
+        height: root.size * 1.15; width: 1px; background: Theme.md-ink;
     }
 }
 
@@ -116,6 +131,10 @@ component MetadataRow inherits Rectangle {
     in property <length> size;
     private property <length> font: max(11px,root.size * 0.85);
     background: Theme.panel;
+    border-top-left-radius: block.meta == 1 ? 12px : 0px;
+    border-top-right-radius: self.border-top-left-radius;
+    border-bottom-left-radius: block.meta == 3 ? 9px : 0px;
+    border-bottom-right-radius: self.border-bottom-left-radius;
     height: block.meta == 3 ? 9px : block.meta == 1 ? font * 2.5
         : max(font * 1.95,key.preferred-height + 6px, value.preferred-height + 6px);
     if block.meta == 1 : Text {
@@ -131,7 +150,7 @@ component MetadataRow inherits Rectangle {
         x: block.meta-key == "" ? 14px : key.x + key.width + 10px;
         width: max(1px, root.width - self.x - 12px);
         text: block.meta != 2 ? "" : block.meta-key == "" ? block.raw : block.meta-value;
-        color: Theme.text; font-size: root.font; vertical-alignment: center;
+        color: Theme.md-ink; font-size: root.font; vertical-alignment: center;
         wrap: word-wrap; visible: !chips.visible;
     }
     chips := HorizontalLayout {
@@ -143,6 +162,42 @@ component MetadataRow inherits Rectangle {
             title := Text {text:tag; color:Theme.accent; font-weight:550; font-size:root.font * 0.95;
                 horizontal-alignment:center; vertical-alignment:center;}
         }
+    }
+}
+
+// Measure the actual shaped caret positions in either editor. Slint rounds
+// offsets up to a UTF-8 boundary. 24 probes cover the 4 MiB note limit.
+component CaretProbe inherits Rectangle {
+    width: 0px; height: 0px;
+    in property <length> cursor-x;
+    in property <length> cursor-y;
+    in property <length> line-height;
+    callback place(int) -> int;
+    private property <length> x-in-field;
+    private property <length> y-in-field;
+    private property <int> low;
+    private property <int> high;
+    private property <int> best;
+    private property <length> distance;
+    out property <bool> probing;
+    function step() {
+        if low >= high { return; }
+        let mid = floor((low + high) / 2);
+        let offset = root.place(mid);
+        let dy = root.y-in-field - root.cursor-y;
+        let dx = root.x-in-field - root.cursor-x;
+        let score = abs(dx) + (dy < 0px || dy >= root.line-height ? 10000px + abs(dy) : 0px);
+        if score < distance { distance = score; best = offset; }
+        if dy >= root.line-height || (dy >= 0px && dx > 0px) { low = mid + 1; } else { high = mid; }
+    }
+    function four-steps() { step(); step(); step(); step(); }
+    public function measure(px:length, py:length, bytes:int) -> int {
+        root.x-in-field = px; root.y-in-field = max(0px,py);
+        root.probing = true;
+        low = 0; high = bytes + 1; best = 0; distance = 10000000px;
+        four-steps(); four-steps(); four-steps(); four-steps(); four-steps(); four-steps();
+        root.probing = false;
+        return best;
     }
 }
 
@@ -165,9 +220,15 @@ component LiveCell inherits Rectangle {
     in property <NoteBlock> block;
     in property <NoteCell> cell;
     in property <bool> live;
+    in property <bool> navigating;
+    in property <bool> blocked;
+    changed navigating => {
+        if !root.navigating && !root.blocked && root.editing { field.focus(); }
+    }
+    in property <bool> passive;
     in property <bool> reading;
     changed reading => { if root.reading { field.clear-selection(); } }
-    private property <bool> native-pick: root.reading && field.has-focus && field.anchor-position-byte-offset != field.cursor-position-byte-offset;
+    private property <bool> native-pick: root.reading && !root.picked && field.has-focus && field.anchor-position-byte-offset != field.cursor-position-byte-offset;
     in property <bool> control;
     in property <bool> current;
     in property <bool> picked;
@@ -175,15 +236,21 @@ component LiveCell inherits Rectangle {
     in property <int> caret;
     in property <int> anchor;
     callback command(string,string,int,int);
+    callback pair(string,int,int,string) -> bool;
     callback link(string);
     callback reveal(length);
     callback selection(int,int);
     callback locate(length,length);
     in property <bool> hints;
     in property <bool> options;
+    in property <bool> hint-selected;
     in property <bool> searching;
     in property <int> selected-hit;
-    in property <float> scale;
+    in property <length> size;
+    in property <length> pad;
+    in property <length> line-height;
+    in property <string> family;
+    in property <int> weight;
     in property <bool> partial;
     in property <int> from-byte;
     in property <int> to-byte;
@@ -192,35 +259,17 @@ component LiveCell inherits Rectangle {
     in property <length> target-y;
     callback measured(int);
     private property <length> cursor-x;
-    private property <int> low;
-    private property <int> high;
-    private property <int> best;
-    private property <length> distance;
-    private property <bool> probing;
-    // Query the actual shaped caret positions. Slint rounds offsets up to UTF-8 boundaries.
-    function step(){
-        if low >= high {return;}
-        let mid = floor((low + high) / 2);
-        field.set-selection-offsets(mid,mid);
-        let y = root.target-y - field.absolute-position.y;
-        let x = root.target-x - field.absolute-position.x;
-        let row-height = root.size * 1.32;
-        let dy = y - root.cursor-y;
-        let dx = x - root.cursor-x;
-        let score = abs(dx) + (dy < 0px || dy >= row-height ? 10000px + abs(dy) : 0px);
-        if score < distance {distance = score; best = field.cursor-position-byte-offset;}
-        if dy >= row-height || (dy >= 0px && dx > 0px) {low = mid + 1;} else {high = mid;}
+    private property <bool> probing: probe.probing;
+    probe := CaretProbe {
+        cursor-x: root.cursor-x; cursor-y: root.cursor-y; line-height: root.line-height;
+        place(pos) => { field.set-selection-offsets(pos,pos); return field.cursor-position-byte-offset; }
     }
-    function four-steps(){step();step();step();step();}
     changed request => {
         if root.request > 0 && (root.live || root.reading) {
             if block.table {root.measured(-1);}
             else {
-                root.probing = true;
-                low = 0; high = (root.reading ? cell.display-bytes : cell.bytes) + 1; best = 0; distance = 10000000px;
-                four-steps();four-steps();four-steps();four-steps();four-steps();four-steps();
-                root.probing = false;
-                root.measured(best);
+                root.measured(probe.measure(root.target-x - field.absolute-position.x,
+                    root.target-y - field.absolute-position.y,root.reading ? cell.display-bytes : cell.bytes));
             }
         }
     }
@@ -235,14 +284,39 @@ component LiveCell inherits Rectangle {
             else if !field.has-focus {field.clear-selection();}
         }
     }
-    private property <length> size: round(root.scale * (block.level == 1 ? 27 : block.level == 2 ? 22 : block.level > 0 ? 18 : block.code ? 14 : 16)) * 1px;
     private property <bool> editing: live && current;
-    private property <length> pad: block.table ? 5px : block.level > 0 ? 9px : 4px;
-    private property <length> inset: block.muted && block.callout == 0 ? 17px : 10px;
+    private property <length> base-inset: block.muted && block.callout == 0 ? 17px : 10px;
+    private property <bool> has-task: block.task-state > 0;
+    // Measure the exact source marker in the chosen font, including the
+    // trailing space. Live hit-testing remains on the original UTF-8 bytes.
+    task-prefix := Text {
+        visible: false; text: root.has-task ? root.block.task-prefix + "M" : "";
+        font-family: root.family; font-size: root.size; font-weight: root.weight;
+    }
+    task-suffix := Text {
+        visible: false; text: root.has-task ? "M" : "";
+        font-family: root.family; font-size: root.size; font-weight: root.weight;
+    }
+    task-slot := Text {
+        visible: false; text: root.has-task ? root.block.task-slot + "M" : "";
+        font-family: root.family; font-size: root.size; font-weight: root.weight;
+    }
+    private property <length> raw-prefix: task-prefix.preferred-width - task-suffix.preferred-width;
+    private property <length> task-space: root.has-task
+        ? min(max(20px, self.raw-prefix, task-slot.preferred-width - task-suffix.preferred-width), max(20px, self.width * 0.6)) : 0px;
+    private property <length> inset: self.base-inset + self.task-space;
     private property <length> inner: max(1px,self.width - inset - 10px);
+    // At fractional DPI the row and even the scroll offset can start between
+    // physical pixels. Snap the final origin, not individual glyph advances.
+    // Keep wrapping and row heights independent of the current scroll position.
+    pure function aligned-x(offset:length) -> length {
+        return round((root.absolute-position.x + offset) / 1phx) * 1phx - root.absolute-position.x;
+    }
+    private property <length> text-x: root.aligned-x(root.inset);
+    private property <length> text-y: round((root.absolute-position.y + root.pad) / 1phx) * 1phx - root.absolute-position.y;
+    private property <length> input-inset: root.live && root.has-task && !root.has-formula
+        ? max(root.base-inset, root.inset - root.raw-prefix) : root.inset;
     private property <string> raw: root.reading ? cell.value : cell.raw;
-    private property <int> weight: block.head ? 700 : block.level > 0 || block.header ? 650 : 400;
-    in property <string> user-font;
     in property <int> clipboard-id;
     in property <string> clipboard-op;
     callback claim-clipboard(int) -> bool;
@@ -254,7 +328,6 @@ component LiveCell inherits Rectangle {
             if op == "paste" {field.paste();}
         }
     }
-    private property <string> family: user-font != "" ? user-font : block.code ? "Consolas" : "Segoe UI";
     private property <TextHorizontalAlignment> align: cell.align == 2 ? right : cell.align == 1 ? center : left;
     horizontal-stretch: 1;
     min-width: 0px; preferred-width: 0px; min-height: 0px;
@@ -266,8 +339,8 @@ component LiveCell inherits Rectangle {
     private property <bool> show-links: root.cell.link-source != "" && (!editing || root.control) && !root.has-formula
         && !native-pick && !partial && links.error == "" && links.parts.length > 0;
     private property <length> body-height: show-meta ? metadata.height : show-links ? 2 * pad + file-links.height
-        : !editing && (block.divider || block.fence) ? (block.divider ? 1px : (live ? 9px : 2px))
-        : !editing && block.rule ? 20px : !editing && raw == "" && !block.table ? (live ? 26px : 14px)
+        : !editing && (block.divider || block.fence) ? 0px
+        : !editing && block.rule ? 20px : !editing && raw == "" && !block.table && !root.has-task ? (live ? 26px : 14px)
         : 2 * pad + (has-formula ? cell-figure.height : text-height);
     preferred-height: body-height + photos.height;
     photos := VerticalLayout {
@@ -307,7 +380,8 @@ component LiveCell inherits Rectangle {
         }
     }
     background: transparent;
-    border-radius: block.table || block.meta > 0 ? 0px : 6px;
+    // Keep text on the window's pixel grid. A rounded clip in FemtoVG
+    // composites each row through a separate texture at fractional offsets.
     border-color: editing ? Theme.accent : Theme.line;
     border-width: editing && block.table ? 1px : 0px;
     clip: true;
@@ -321,18 +395,19 @@ component LiveCell inherits Rectangle {
     }
     plain := Text {
         visible: !root.show-meta && !root.show-links && !root.native-pick && !root.has-formula && !root.editing && !root.partial && !root.cell.rich && !block.rule && !block.divider && !block.fence;
-        x: root.inset; y: root.pad; width: root.inner; height: self.preferred-height;
-        text: root.cell.value; color: block.muted && block.callout == 0 ? Theme.muted : block.level > 0 || block.head ? Theme.title : Theme.text;
+        x: root.text-x; y: root.text-y; width: root.inner; height: self.preferred-height;
+        text: root.cell.value; color: block.muted && block.callout == 0 ? Theme.secondary : Theme.md-ink;
         font-size: root.size; font-family: root.family; font-weight: root.weight;
-        horizontal-alignment: root.align; wrap: root.cell.hard-wrap ? char-wrap : word-wrap;
+        horizontal-alignment: root.align; wrap: word-wrap;
     }
     rich := StyledText {
         visible: !root.show-links && !root.native-pick && !root.has-formula && !root.editing && !root.partial && root.cell.rich;
-        x: root.inset; y: root.pad; width: root.inner; height: self.preferred-height;
-        text: root.cell.styled; default-color: block.muted && block.callout == 0 ? Theme.muted : Theme.text; link-color: Theme.accent;
+        x: root.text-x; y: root.text-y; width: root.inner; height: self.preferred-height;
+        text: Theme.dark ? root.cell.styled-dark : root.cell.styled;
+        default-color: block.muted && block.callout == 0 ? Theme.secondary : Theme.md-ink; link-color: Theme.accent;
         default-font-family: root.family; default-font-size: root.size;
         horizontal-alignment: root.align;
-        link-clicked(url) => { root.link(url); }
+        link-clicked(url) => { if !root.passive {root.link(url);} }
     }
     function send(cmd:string) {
         root.command(cmd,field.text,field.anchor-position-byte-offset,field.cursor-position-byte-offset);
@@ -340,7 +415,7 @@ component LiveCell inherits Rectangle {
     function restore() {
         if field.text != root.raw { field.text = root.raw; }
         if root.editing {
-            if !field.has-focus { field.focus(); }
+            if !root.blocked && !root.navigating && !field.has-focus { field.focus(); }
             field.set-selection-offsets(root.anchor,root.caret);
             root.reveal(0px);
         }
@@ -353,6 +428,8 @@ component LiveCell inherits Rectangle {
         if root.editing {
             root.restore();
             if root.anchor != root.caret { settle.running = true; }
+        } else if root.live && !root.partial && !field.has-focus {
+            field.clear-selection();
         }
     }
     settle := Timer {
@@ -364,17 +441,29 @@ component LiveCell inherits Rectangle {
         }
     }
     changed live => { if root.editing { root.restore(); } }
+    // Follow the visual line containing the caret, excluding any attached picture.
+    private property <length> cursor-y;
+    private property <length> active-y: field.y + (root.has-formula ? root.formula.cursor-y * 1px : root.cursor-y);
+    if root.editing && !root.picked && !block.table : Rectangle {
+        x: 0px; y: root.active-y; width: root.width;
+        height: min(root.line-height, max(0px, root.body-height - self.y));
+        background: Theme.accent.with-alpha(Theme.dark ? 0.095 : 0.055);
+        border-radius: 3px;
+    }
     // A native transparent input provides hit testing and selection on the first click.
     field := TextInput {
         visible: root.reading ? (!root.control || root.native-pick || root.partial) && !root.has-formula : root.live && (!root.control || root.editing);
         read-only: root.reading;
-        enabled: root.live || root.reading;
-        x: root.inset; y: root.pad; width: root.inner; height: max(1px,root.body-height - self.y * 2);
+        enabled: !root.passive && (root.live || root.reading);
+        x: root.aligned-x(root.input-inset); y: root.text-y;
+        width: max(1px,root.width - root.input-inset - 10px); height: max(1px,root.body-height - root.pad * 2);
         font-size: root.size; font-family: root.family; font-weight: root.weight;
-        single-line: false; wrap: root.cell.hard-wrap ? char-wrap : word-wrap; vertical-alignment: top; horizontal-alignment: root.align;
-        color: !root.has-formula && (root.editing || root.partial || root.native-pick) ? Theme.text : transparent;
-        opacity: root.has-formula || root.show-links ? 0 : 1;
-        selection-background-color: Theme.accent; selection-foreground-color: Theme.on-accent;
+        single-line: false; wrap: word-wrap; vertical-alignment: top; horizontal-alignment: root.align;
+        color: !root.has-formula && (root.editing || root.partial || root.native-pick) ? Theme.md-ink : transparent;
+        // A whole row keeps its normal formatted text, even when the input
+        // that started the drag still owns a native selection.
+        opacity: root.has-formula || root.show-links || (root.picked && !root.partial && !root.editing) ? 0 : 1;
+        selection-background-color: Theme.selected; selection-foreground-color: Theme.md-ink;
         accessible-label: block.table ? "Ячейка Markdown" : "Строка Markdown";
         changed has-focus => { if self.has-focus && root.live && !root.current { root.send("focus"); } }
         cursor-position-changed(pos) => {
@@ -389,11 +478,17 @@ component LiveCell inherits Rectangle {
         edited => { if root.live { root.send("edit"); } }
         key-pressed(ev) => {
             if root.reading {return reject;}
+            if root.editing && self.preedit-text == "" && !ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.meta
+                && root.pair(self.text,self.anchor-position-byte-offset,self.cursor-position-byte-offset,ev.text) { return accept; }
+            if ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.shift {
+                if ev.text == Key.UpArrow {root.send("line-up"); return accept;}
+                if ev.text == Key.DownArrow {root.send("line-down"); return accept;}
+            }
             if root.hints && root.editing {
                 if root.options && !ev.modifiers.control && !ev.modifiers.shift && !ev.modifiers.alt {
                     if ev.text == Key.UpArrow {root.send("hint-up");return accept;}
                     if ev.text == Key.DownArrow {root.send("hint-down");return accept;}
-                    if ev.text == Key.Return || ev.text == Key.Tab {root.send("accept-link");return accept;}
+                    if (ev.text == Key.Return && root.hint-selected) || ev.text == Key.Tab {root.send("accept-link");return accept;}
                 }
                 if ev.text == Key.LeftArrow || ev.text == Key.RightArrow || ev.text == Key.Home || ev.text == Key.End {root.send("dismiss");}
             }
@@ -403,6 +498,7 @@ component LiveCell inherits Rectangle {
             if ev.modifiers.shift && ev.text == Key.DownArrow {root.send("extend-down");return accept;}
             if ev.modifiers.control && !ev.modifiers.alt {
                 let key = ev.text.to-lowercase();
+                if ev.modifiers.shift && (key == "d" || key == "в") { root.send("line-copy"); return accept; }
                 if key == "a" || key == "ф" { root.send("all"); return accept; }
                 if key == "c" || key == "с" { self.copy(); return accept; }
                 if key == "v" || key == "м" {
@@ -414,11 +510,13 @@ component LiveCell inherits Rectangle {
                 if key == "y" || key == "н" { root.send("redo"); return accept; }
                 if key == "b" || key == "и" { root.send("bold"); return accept; }
                 if key == "i" || key == "ш" { root.send("italic"); return accept; }
-                if key == "k" || key == "л" { root.send("link"); return accept; }
+                if key == "k" || key == "л" { root.send(ev.modifiers.shift ? "fenced-code" : "link"); return accept; }
             }
+            if block.code && ev.modifiers.control && ev.text == Key.Return { root.send("code-exit"); return accept; }
+            if block.code && ev.modifiers.control && ev.text == "/" { root.send("code-comment"); return accept; }
             if block.table && ev.modifiers.control && ev.text == Key.Return { root.send("exit"); return accept; }
             if ev.text == Key.Return { root.send("enter"); return accept; }
-            if block.table && (ev.text == Key.Tab || ev.text == Key.Backtab) {
+            if (block.table || (block.code && !block.fence)) && (ev.text == Key.Tab || ev.text == Key.Backtab) {
                 root.send(ev.modifiers.shift || ev.text == Key.Backtab ? "backtab" : "tab"); return accept;
             }
             if !ev.modifiers.shift && !ev.modifiers.control && self.anchor-position-byte-offset == self.cursor-position-byte-offset {
@@ -435,16 +533,18 @@ component LiveCell inherits Rectangle {
         }
     }
     file-links := ScienceFigure {
+        passive: root.passive;
         visible: root.show-links;
-        x:root.inset; width:root.inner; y:root.pad;
+        x:root.text-x; width:root.inner; y:root.text-y;
         family:root.family; size:root.size; drawing:root.links;
         allow-link-click: root.control;
         pointer-x: root.pointer-x; pointer-y: root.pointer-y;
         link(url) => { root.link(url); }
     }
     cell-figure := ScienceFigure {
+        passive: root.passive;
         visible: root.has-formula;
-        x: root.inset; width: root.inner; y: root.pad;
+        x: root.text-x; width: root.inner; y: root.text-y;
         family: root.family; size: root.size;
         drawing: root.formula;
         fallback: root.cell.formula;
@@ -452,20 +552,6 @@ component LiveCell inherits Rectangle {
         cursor: root.editing && field.has-focus;
         pick(part,x) => { root.pick(part,x); }
         link(url) => { root.link(url); }
-    }
-    private property <length> cursor-y;
-    // The caret origin belongs to the wrapped TextInput, not to the row
-    // (which can also contain one or more large pictures).
-    if root.editing && !root.picked && !block.table && !block.muted && block.callout == 0 : Rectangle {
-        private property <length> line: metrics.preferred-height;
-        x: 0px; width: 3px; height: min(root.size, self.line);
-        y: field.y + (root.has-formula ? root.formula.cursor-y * 1px : root.cursor-y)
-            + (self.line - self.height) / 2;
-        background: Theme.accent.transparentize(0.35); border-radius: 1.5px;
-        metrics := Text {
-            visible: false; text: "Ag"; font-family: root.family;
-            font-size: root.size; font-weight: root.weight;
-        }
     }
     // A reflow can move the caret without changing its byte offset.
     function reflow-caret() {
@@ -485,14 +571,15 @@ component LiveCell inherits Rectangle {
     ruler := TextInput {
         visible: false; read-only: true;
         width: field.width; height: field.height;
-        single-line: false; wrap: root.cell.hard-wrap ? char-wrap : word-wrap; vertical-alignment: top; horizontal-alignment: root.align;
+        single-line: false; wrap: word-wrap; vertical-alignment: top; horizontal-alignment: root.align;
         font-size: root.size; font-family: root.family; font-weight: root.weight;
-        text: root.editing || (root.searching && root.cell.marks.length > 0) ? root.raw : "";
+        text: root.editing || block.code || (root.searching && root.cell.marks.length > 0) ? root.raw : "";
         cursor-position-changed(pos) => { root.measured-x = pos.x; root.measured-y = pos.y; }
     }
     // Use the same shaped line geometry as native hit testing, without taking
     // ownership of the selection or replacing links and emphasis with plain text.
     for mark in (root.searching ? root.cell.marks : []) : hit := Rectangle {
+        z: -1;
         private property <NoteMark> part: mark;
         private property <bool> active: mark.index == root.selected-hit;
         private property <length> available: field.width;
@@ -531,8 +618,8 @@ component LiveCell inherits Rectangle {
             y: band == 0 ? hit.sy : band == 1 ? hit.ey : hit.sy + hit.line;
             width: max(0px, (band == 2 || (band == 0 && hit.wraps) ? hit.width : hit.ex) - self.x);
             height: band == 2 ? max(0px,hit.ey - self.y) : hit.line;
-            background: hit.active ? Theme.current-hit : Theme.other-hit;
-            border-color: hit.active ? Theme.hit-border : transparent;
+            background: hit.active ? Theme.md-current-hit : Theme.md-other-hit;
+            border-color: hit.active ? Theme.md-hit-border : transparent;
             border-width: hit.active ? 1px : 0px; border-radius: 2px;
         }
         init-reveal := Timer {
@@ -540,7 +627,8 @@ component LiveCell inherits Rectangle {
             triggered => { self.running = false; if hit.active { root.reveal(hit.sy + 1px); } }
         }
     }
-    private property <bool> drawing: root.editing && !root.show-links && !root.has-formula && !root.probing && field.text == root.raw
+    private property <bool> drawing: (root.editing || (block.code && !root.partial && !root.picked && !root.native-pick && !(root.searching && root.cell.marks.length > 0)))
+        && !root.show-links && !root.has-formula && !root.probing && field.text == root.raw
         && field.anchor-position-byte-offset == field.cursor-position-byte-offset && field.preedit-text == "";
     for run in root.runs : ink := Rectangle {
         private property <InkRun> part: run;
@@ -565,9 +653,12 @@ component LiveCell inherits Rectangle {
         changed line-height => {self.place();}
         changed source => {self.place();}
         visible: root.drawing && self.ex > self.sx && self.ey == self.sy;
-        x: field.x + round(self.sx / 1px) * 1px; y: field.y + round(self.sy / 1px) * 1px;
+        x: field.x + round(self.sx / 1phx) * 1phx; y: field.y + round(self.sy / 1phx) * 1phx;
         width: max(0px,self.ex - self.sx); height: baseline.preferred-height;
-        background: run.code ? Theme.selected : root.ink-paper;
+        private property <bool> in-code: run.code && field.has-focus
+            && field.cursor-position-byte-offset >= run.code-start && field.cursor-position-byte-offset <= run.code-end;
+        background: self.in-code ? Theme.selected : run.code ? Theme.row
+            : root.editing && !block.table && abs(self.y - root.active-y) < 1px ? Theme.accent.mix(root.ink-paper, Theme.dark ? 9.5% : 5.5%) : root.ink-paper;
         baseline := Text {
             visible: false; text: "Ag"; font-family: root.family;
             font-size: root.size; font-weight: root.weight;
@@ -582,39 +673,103 @@ component LiveCell inherits Rectangle {
             vertical-alignment: center;
             font-weight: natural.font-weight; font-italic: natural.font-italic;
             letter-spacing: (parent.width - natural.preferred-width) / max(1,run.letters);
-            color: run.shade > 0 ? Desk.palette(run.shade - 1) : run.marker ? Theme.muted.transparentize(0.35) : run.link || run.code ? Theme.accent : Theme.text;
+            color: run.shade < 0 ? Theme.syntax-ink(-run.shade) : run.shade > 0 ? Desk.palette(run.shade - 1)
+                : run.marker ? Theme.muted.transparentize(Theme.dark ? 0.1 : 0.35) : run.link || ink.in-code ? Theme.accent : Theme.md-ink;
         }
         if run.strike || (run.link && !run.file) : Rectangle {
             y: run.strike ? parent.height * 0.53 : parent.height - 2px;
-            height: 1px; background: run.link ? Theme.accent : Theme.text;
+            height: 1px; background: run.link ? Theme.accent : Theme.md-ink;
         }
-        if field.has-focus && field.cursor-position-byte-offset >= run.start && field.cursor-position-byte-offset <= run.end : Rectangle {
-            x: root.cursor-x - ink.sx; width: 1px; background: Theme.text;
+        if root.editing && field.has-focus && field.cursor-position-byte-offset >= run.start && field.cursor-position-byte-offset <= run.end : Rectangle {
+            x: root.cursor-x - ink.sx; width: 1px; background: Theme.md-ink;
         }
     }
+    // Reveal the literal marker while the author edits it. Otherwise cover
+    // precisely its source span, leaving the body and native caret untouched.
+    if root.has-task && !root.partial && (!root.editing || root.has-formula
+        || (root.drawing && root.task-space >= root.raw-prefix
+            && (field.cursor-position-byte-offset == 0 || field.cursor-position-byte-offset >= block.task-offset))) : task := Rectangle {
+        x: root.aligned-x(root.base-inset); y: root.text-y;
+        width: max(1px,root.task-space - 1px); height: min(root.line-height,root.body-height);
+        background: root.editing && !root.has-formula
+            ? (abs(root.active-y - self.y) < 1px ? Theme.accent.mix(root.ink-paper, Theme.dark ? 9.5% : 5.5%) : root.ink-paper)
+            : transparent;
+        private property <length> side: min(self.width - 4px, max(13px,min(22px,root.size)));
+        if block.task-number != "" : Text {
+            x: 0px; width: max(0px,task.width - task.side - 8px); height: parent.height;
+            text: block.task-number; color: Theme.secondary;
+            font-size: root.size; font-family: root.family;
+            horizontal-alignment: right; vertical-alignment: center;
+        }
+        check := Rectangle {
+            x: parent.width - self.width; y: -root.pad;
+            width: min(parent.width,task.side + 9px); height: min(root.body-height,parent.height + 2 * root.pad);
+            accessible-role: checkbox; accessible-checkable: true;
+            accessible-checked: block.task-state == 2;
+            accessible-label: root.cell.value == "" ? "Задача" : root.cell.value;
+            accessible-action-default => { if check-hit.enabled {root.command("task-toggle","",0,0);} }
+            Rectangle {
+                x: round((parent.width - self.width) / 2px) * 1px;
+                y: round((parent.height - self.height) / 2px) * 1px;
+                width: task.side; height: self.width; border-radius: min(5px,self.width/4);
+                background: block.task-state == 2 ? Theme.accent : check-hit.has-hover ? Theme.selected : Theme.paper;
+                border-color: block.task-state == 2 || check-hit.has-hover ? Theme.accent : Theme.muted.with-alpha(0.75);
+                border-width: 1.4px;
+                if block.task-state == 2 : Path {
+                    x: parent.width * 0.18; y: parent.height * 0.23;
+                    width: parent.width * 0.64; height: parent.height * 0.54;
+                    stroke: Theme.on-accent; stroke-width: 1.8px; fill: transparent;
+                    MoveTo { x: 0; y: 4; } LineTo { x: 4; y: 8; } LineTo { x: 11; y: 0; }
+                }
+            }
+            check-hit := TouchArea {
+                enabled: !root.passive && !root.blocked && !root.navigating; mouse-cursor: pointer;
+                clicked => { root.command("task-toggle","",0,0); }
+            }
+        }
+    }
+}
+
+// The header spans both panes. Draw its tooltip in the window so a later
+// sibling (including the other document's scroll view) cannot cover it.
+export global MdToolTip {
+    in-out property <string> label;
+    in-out property <length> anchor;
+    in-out property <length> below;
+    in-out property <bool> left;
 }
 
 component HeaderTool inherits Tool {
     in property <string> hint;
     in property <bool> left-side;
     accessible-label: root.hint;
-    if root.hovered && root.text == "" : Rectangle {
-        x: root.left-side ? 0px : parent.width - self.width;
-        y: parent.height + 5px;
-        width: label.preferred-width + 18px; height: 28px;
-        background: Theme.hint; border-radius: 7px;
-        label := Text {
-            text: root.hint; color: white; font-size: 12px;
-            horizontal-alignment: center; vertical-alignment: center;
-        }
+    private property <bool> show-tip: root.hovered && root.text == "" && root.visible;
+    changed show-tip => {
+        if root.show-tip {
+            MdToolTip.anchor = self.absolute-position.x + (root.left-side ? 0px : self.width);
+            MdToolTip.below = self.absolute-position.y + self.height + 8px;
+            MdToolTip.left = root.left-side;
+            MdToolTip.label = root.hint;
+        } else if MdToolTip.label == root.hint { MdToolTip.label = ""; }
     }
 }
 
 export component MarkdownPanel inherits Rectangle {
     in property <MarkdownTab> data;
+    in property <bool> passive;
+    in property <bool> primary-paired;
+    callback viewport(length, length);
+    in property <string> side-title;
+    private property <bool> side: root.side-title != "";
+    callback side-action(bool);
     in property <int> base-size: 16;
     private property <float> scale: root.base-size * root.percent / 1600;
-    private property <length> reading-size: round(16 * root.scale) * 1px;
+    // Reading, the editor, and the caret probe must use the same physical
+    // size at fractional display scales, including after a monitor switch.
+    pure function note-size(nominal: length) -> length {
+        return round(nominal * root.scale / 1phx) * 1phx;
+    }
+    private property <length> reading-size: root.note-size(16px);
     in property <string> family;
     private property <int> clipboard-id;
     private property <string> clipboard-op;
@@ -639,18 +794,57 @@ export component MarkdownPanel inherits Rectangle {
     in property <bool> current;
     in property <bool> control;
     callback save(bool);
+    callback export-pdf();
     callback toggle();
     callback input(string);
     callback action(string,int,int,string,int,int);
+    callback plan(string,int,int,int,PlanForm);
+    callback pick-note() -> string;
+    private property <bool> planning: root.current && !root.passive && root.data.plan.mode != 0;
+    function show-plan(mode:int) {
+        root.plan("view",mode,0,0,root.data.plan.form);
+    }
+    callback pair(int,int,string,int,int,string) -> bool;
+    function pair-key(r:int,c:int,value:string,a:int,p:int,key:string) -> bool {
+        if !root.live || root.blocked || root.navigating || root.finding { return false; }
+        if key == Key.Backspace || key == "(" || key == ")" || key == "[" || key == "]" || key == "{" || key == "}"
+            || key == "\"" || key == "'" || key == "`" || key == "«" || key == "»"
+            || key == "“" || key == "”" || key == "„" || key == "‘" || key == "’" {
+            return root.pair(r,c,value,a,p,key == Key.Backspace ? "backspace" : key);
+        }
+        return false;
+    }
+    callback position(string,int,int,int);
+    callback nav-visibility(bool);
     callback link(string);
     visible: root.current;
-    background: Theme.paper;
-    border-radius: root.fullscreen ? 0px : 15px;
+    private property <bool> paired: root.side || root.passive || root.primary-paired;
+    private property <length> pane-radius: root.fullscreen ? 0px : root.paired ? Theme.paired-radius : Theme.radius-panel;
+    background: transparent;
     clip: true;
     in property <length> pointer-y;
     in property <length> pointer-x;
     private property <int> query;
     private property <int> query-row: -1;
+    in property <int> quote-request;
+    in property <int> quote-bytes;
+    in property <length> drop-x;
+    in property <length> drop-y;
+    callback quote-drop(int,int,int);
+    private property <int> quote-query;
+    private property <bool> drop-inside: root.current && root.side && !root.passive && !root.planning
+        && !root.blocked && !root.navigating && !root.switcher-open
+        && (!root.show-tools || root.drop-x >= bar.absolute-position.x + bar.width + 3px)
+        && root.drop-x >= area.absolute-position.x && root.drop-x < area.absolute-position.x + area.width
+        && root.drop-y >= area.absolute-position.y && root.drop-y < area.absolute-position.y + area.height;
+    changed quote-request => {
+        if root.quote-request == 0 { root.quote-query = 0; }
+        if root.quote-request > 0 && root.drop-inside && root.typing {
+            let offset = source-probe.measure(root.drop-x - editor.absolute-position.x,
+                root.drop-y - editor.absolute-position.y,root.quote-bytes);
+            root.quote-drop(root.quote-request,-1,offset);
+        }
+    }
     private property <int> query-start;
     private property <int> query-anchor;
     private property <int> shift-anchor;
@@ -662,13 +856,16 @@ export component MarkdownPanel inherits Rectangle {
     pure callback science(string,string,float,int,float,string,int,float) -> SciencePreview;
     pure callback math-hit(SciencePart,float,string,float) -> int;
     pure callback styles(string,int) -> [InkRun];
+    pure callback syntax(string,string,int) -> [InkRun];
+    in property <bool> switcher-open;
+    changed switcher-open => { if !root.switcher-open && root.typing { editor.focus(); } }
     callback refs(int);
     callback file-action(int);
     callback project();
     in property <bool> project-open;
     private property <int> hover-row: -1;
     private property <int> drag-from: -1;
-    private property <bool> reading: root.current && !root.data.editing;
+    private property <bool> reading: root.current && !root.planning && (root.passive || !root.data.editing);
     private property <int> read-col;
     private property <bool> selecting: root.live && root.data.marked;
     private property <bool> dragging: (root.live || root.reading) && root.pressed && root.drag-from >= 0 && root.hover-row >= 0 && root.hover-row != root.drag-from;
@@ -682,17 +879,29 @@ export component MarkdownPanel inherits Rectangle {
     in property <int> menu-dismiss;
     callback menu-hot(bool);
     callback menu-open(bool);
-    private property <bool> over-text: root.current && !root.blocked
+    private property <int> closed-nav: -1;
+    private property <bool> navigating: root.current && !root.passive && !root.blocked
+        && root.data.nav-mode != 0 && root.data.nav-id != root.closed-nav;
+    changed navigating => {
+        root.nav-visibility(root.navigating);
+        if root.navigating {
+            menu.hide(); root.drag-from = -1;
+        } else if root.current && !root.passive && !root.blocked {
+            if root.typing {editor.focus();}
+            if root.selecting {root.select-range();}
+        }
+    }
+    private property <bool> over-text: root.current && !root.planning && !root.passive && !root.blocked && !root.navigating
         && (!root.show-tools || root.pointer-x >= bar.absolute-position.x + bar.width + 3px)
         && root.pointer-x >= area.absolute-position.x && root.pointer-x < area.absolute-position.x + area.width
         && root.pointer-y >= area.absolute-position.y && root.pointer-y < area.absolute-position.y + area.height;
-    changed over-text => { if root.current { root.menu-hot(root.over-text); } }
+    changed over-text => { if root.current && !root.passive { root.menu-hot(root.over-text); } }
     function open-menu(x: length, y: length) {
         menu.show(x, y);
         root.menu-open(true);
     }
     changed menu-request => {
-        if root.current && !root.blocked {
+        if root.current && !root.passive && !root.blocked {
             if root.over-text {
                 root.open-menu(root.pointer-x - menu.absolute-position.x, root.pointer-y - menu.absolute-position.y);
             } else {
@@ -701,12 +910,12 @@ export component MarkdownPanel inherits Rectangle {
         }
     }
     changed menu-key => {
-        if root.current && !root.blocked {
+        if root.current && !root.passive && !root.blocked {
             if menu.open { menu.hide(); } else { root.open-menu(max(4px, menu.width / 2 - 134px), 24px); }
         }
     }
     changed menu-dismiss => { menu.hide(); }
-    changed blocked => { if root.blocked { menu.hide(); } }
+    changed blocked => { if root.blocked { menu.hide(); root.closed-nav = root.data.nav-id; } }
     function menu-action(cmd: string) {
         if cmd == "copy" || cmd == "cut" || cmd == "paste" {
             if root.reading { root.tool("read-copy"); }
@@ -718,7 +927,8 @@ export component MarkdownPanel inherits Rectangle {
             else if root.typing { editor.select-all(); }
             else { root.tool("all"); }
         }
-        else if cmd == "find" { root.find(); }
+        else if cmd == "find" { if root.reading {root.find();} else {root.tool("find-open");} }
+        else if cmd == "find-replace" { root.tool(cmd); }
         else if cmd == "toggle" { root.toggle(); }
         else if cmd == "refs" { root.refs(-1); }
         else if cmd == "save" { root.save(false); }
@@ -729,6 +939,7 @@ export component MarkdownPanel inherits Rectangle {
         else { root.tool(cmd); }
     }
     changed pressed => {
+        if root.passive || root.navigating {return;}
         if (root.live || root.reading) && root.pressed {
             if !root.over-text { root.drag-from = -1; return; }
             if root.reading && root.pointer-y >= preview.absolute-position.y && root.pointer-y < preview.absolute-position.y + preview.height {
@@ -777,6 +988,14 @@ export component MarkdownPanel inherits Rectangle {
         accessible-label: "Выделенные строки";
         edited => {if root.selecting {root.action("replace",root.data.row,0,self.text,0,0);} }
         key-pressed(ev) => {
+            if self.preedit-text == "" && !ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.meta
+                && root.pair-key(root.data.row,-1,self.text,self.anchor-position-byte-offset,self.cursor-position-byte-offset,ev.text) { return accept; }
+            if root.data.row < root.data.blocks.length && root.data.blocks[root.data.row].code {
+                if ev.modifiers.control && ev.text == "/" {root.tool("code-comment"); return accept;}
+                if ev.text == Key.Tab || ev.text == Key.Backtab {
+                    root.tool(ev.modifiers.shift || ev.text == Key.Backtab ? "code-outdent" : "code-indent"); return accept;
+                }
+            }
             if ev.modifiers.shift && ev.text == Key.LeftArrow {root.tool("extend-left");return accept;}
             if ev.modifiers.shift && ev.text == Key.RightArrow {root.tool("extend-right");return accept;}
             if ev.modifiers.shift && ev.text == Key.UpArrow {root.tool("extend-up");return accept;}
@@ -790,6 +1009,7 @@ export component MarkdownPanel inherits Rectangle {
                 if key == "c" || key == "с" {self.copy();return accept;}
                 if key == "x" || key == "ч" {self.copy();root.tool("erase");return accept;}
                 if key == "v" || key == "м" {self.paste();return accept;}
+                if ev.modifiers.shift && (key == "k" || key == "л") {root.tool("fenced-code");return accept;}
                 if key == "b" || key == "и" {root.tool("bold");return accept;}
                 if key == "i" || key == "ш" {root.tool("italic");return accept;}
                 if key == "z" || key == "я" {root.tool("undo");return accept;}
@@ -801,24 +1021,48 @@ export component MarkdownPanel inherits Rectangle {
     }
     private property <int> scroll-id: root.data.scroll-id;
     changed scroll-id => {
-        if root.reading {
+        if root.reading && !root.passive {
             let end = min(0px,preview.visible-height - preview.content-height);
             let step = root.data.scroll-step;
             preview.content-y = step == -2 ? 0px : step == 2 ? end
                 : clamp(preview.content-y - step * preview.visible-height * 0.9,end,0px);
         }
     }
-    private property <bool> typing: root.current && root.data.editing && root.data.source;
+    private property <bool> typing: root.current && !root.planning && !root.passive && root.data.editing && root.data.source;
     private property <int> menu-mode: root.reading ? 0 : root.typing ? 2 : 1;
     changed menu-mode => { menu.hide(); }
     private property <bool> in-table: root.live && root.data.row < root.data.blocks.length && root.data.blocks[root.data.row].table;
     private property <int> columns: root.in-table ? root.data.blocks[root.data.row].cells.length : 0;
     private property <bool> removing: false;
     changed in-table => {root.removing=false;}
-    changed current => {root.removing=false; menu.hide(); if root.current { root.menu-hot(root.over-text); }}
+    function report-viewport() {
+        if root.current && !root.passive {
+            root.viewport(body.absolute-position.y,body.height);
+        }
+    }
+    changed current => {
+        root.removing=false; menu.hide();
+        if !root.current { root.closed-nav = root.data.nav-id; }
+        if root.current && !root.passive { root.menu-hot(root.over-text); root.report-viewport(); }
+    }
+    changed passive => { menu.hide(); root.report-viewport(); if root.passive {root.closed-nav = root.data.nav-id;} }
     changed data => { if root.removing { root.removing=false; } }
-    private property <bool> live: root.current && root.data.editing && !root.data.source;
+    private property <bool> live: root.current && !root.planning && !root.passive && root.data.editing && !root.data.source;
+    private property <bool> finding: root.current && !root.passive && root.data.editing && root.data.finder.open;
+    changed finding => { if !root.finding && root.typing && !root.navigating && !root.blocked { editor.focus(); } }
     private property <int> serial: root.data.serial;
+    // The list measures wrapped rows after the note and the divider have
+    // acquired their final widths. Reveal the insertion point after layout.
+    private property <int> tail: root.side && root.live && root.data.row == root.data.blocks.length - 1 ? root.serial : -1;
+    changed tail => { if root.tail >= 0 { reveal-tail.running = true; } }
+    init => { root.report-viewport(); if root.tail >= 0 { reveal-tail.running = true; } }
+    reveal-tail := Timer {
+        running: false; interval: 12ms;
+        triggered => {
+            self.running = false;
+            if root.tail >= 0 { preview.content-y = min(0px, preview.visible-height - preview.content-height); }
+        }
+    }
     private property <int> a;
     private property <int> p;
     // Order matches `tone` in src/markdown/callout.rs.
@@ -844,13 +1088,68 @@ export component MarkdownPanel inherits Rectangle {
     changed typing => {
         if root.typing {
             if editor.text != root.data.initial { editor.text = root.data.initial; }
-            editor.focus();
+            if !root.finding && !root.blocked {editor.focus();}
             if root.data.select-all { editor.select-all(); }
+            else { editor.set-selection-offsets(root.data.source-caret,root.data.source-caret); }
+        }
+    }
+    // Saving a new research card replaces its temporary PDF link with a relative one.
+    private property <string> saved-source: root.typing && !root.data.dirty ? root.data.initial : "";
+    changed saved-source => {
+        if root.typing && !root.data.dirty && editor.text != root.data.initial {
+            editor.text = root.data.initial;
         }
     }
     // A tall image makes the average item height a poor estimate. Let rows
     // already in view report their actual bounds before seeking off-screen.
     private property <int> revealed: -1;
+    // Measured boundaries of the virtual list. A paragraph with a photograph
+    // can be several screens taller than a typical line.
+    private property <int> first-row: -1;
+    private property <int> last-row: -1;
+    function report-rows() {
+        if root.reading && !root.passive && root.first-row >= 0 && root.last-row >= root.first-row {
+            root.position("reading",root.first-row,root.last-row,0);
+        }
+    }
+    changed first-row => { root.report-rows(); }
+    changed last-row => { root.report-rows(); }
+    changed reading => { if root.reading { root.report-rows(); } }
+    private property <int> jump-id: root.data.nav-jump;
+    private property <int> jump-row: -1;
+    private property <int> jump-attempts;
+    changed jump-id => {
+        if !root.current || root.passive {return;}
+        if root.typing {
+            if editor.text != root.data.initial { editor.text = root.data.initial; }
+            if !root.finding && !root.blocked {editor.focus();}
+            editor.set-selection-offsets(root.finding ? root.data.finder.start : root.data.source-caret,root.data.source-caret);
+        } else {
+            root.jump-row = root.data.row;
+            root.jump-attempts = 0;
+            align-jump.running = true;
+            clear-jump.running = true;
+        }
+    }
+    // Correct the list's first estimate using the actual visible interval.
+    // Stop as soon as the target is on screen, even for very tall images.
+    align-jump := Timer {
+        running: false; interval: 20ms;
+        triggered => {
+            if root.jump-row != root.data.row || root.jump-attempts >= 5 || !root.current
+                || (root.jump-row >= root.first-row && root.jump-row <= root.last-row) {
+                self.running = false; return;
+            }
+            let rows = max(1,root.last-row - root.first-row + 1);
+            let dy = (root.jump-row - root.first-row) * preview.visible-height / rows;
+            preview.content-y = clamp(preview.content-y - dy, min(0px,preview.visible-height - preview.content-height),0px);
+            root.jump-attempts += 1;
+        }
+    }
+    clear-jump := Timer {
+        running: false; interval: 1250ms;
+        triggered => { self.running = false; root.jump-row = -1; }
+    }
     seek := Timer {
         interval: 2ms; running: false;
         triggered => {
@@ -862,12 +1161,14 @@ export component MarkdownPanel inherits Rectangle {
         }
     }
     changed serial => {
+        if root.passive {return;}
         if root.selecting {range-focus.running = true;}
         if root.reading && root.search-open {
             seek.running = true;
             return;
         }
-        if root.current && !root.typing && root.data.blocks.length > 0 {
+        if root.current && !root.typing && root.data.blocks.length > 0
+            && (root.data.row < root.first-row || root.data.row > root.last-row) {
             let item-y = preview.content-height * root.data.row / root.data.blocks.length;
             if item-y + preview.content-y < -60px || item-y + preview.content-y > preview.visible-height + 60px {
                 preview.content-y = clamp(24px - item-y, min(0px,preview.visible-height - preview.content-height),0px);
@@ -879,292 +1180,609 @@ export component MarkdownPanel inherits Rectangle {
     private property <bool> narrow: root.width < 950px;
     private property <bool> narrow-expanded;
     private property <bool> show-tools: root.live && !root.fullscreen;
-    private property <bool> compact-header: root.width < 940px;
+    private property <bool> numbered: root.live && Desk.line-numbers && !root.fullscreen;
+    private property <length> fold-gutter: root.data.has-sections && !root.passive ? 21px : 0px;
+    private property <length> number-width: root.numbered ? max(22px, number-metrics.preferred-width) : 0px;
+    number-metrics := Text {
+        visible: false; text: root.data.blocks.length; font-family: "Consolas"; font-size: 12px;
+    }
+    // The ink is rarely centred in a font's line box. Align digits (cap
+    // height) with mixed-case text, including headings in the chosen font.
+    pure function optical-center(metrics: FontMetrics, digits: bool) -> length {
+        if metrics.cap-height <= 0px { return 0px; }
+        let ink = digits || metrics.x-height <= 0px ? metrics.cap-height : (metrics.x-height + metrics.cap-height) / 2;
+        return (metrics.ascent + metrics.descent - ink) / 2;
+    }
+    // Include both outer gutters when choosing the command density.
+    private property <length> bar-span: root.width + 2 * Theme.pane-gap;
+    private property <bool> compact-header: root.bar-span < 1130px;
+    private property <bool> roomy-header: root.bar-span >= 1420px;
     VerticalLayout {
-        HorizontalLayout {
-            z: 1;
-            visible: !root.fullscreen; height: root.fullscreen ? 0px : Theme.toolbar-height; padding-left: 12px; padding-right: 12px; spacing: root.compact-header ? 3px : 6px; cross-axis-alignment: center;
-            if root.data.dirty || root.data.editing || root.data.file-path == "" : HeaderTool {
-                text: root.width < 720px ? "" : "Сохранить";
-                primary: true; icon: @image-url("icons/save.svg");
-                left-side: true; hint: "Сохранить (Ctrl+S)";
-                clicked => { root.save(false); }
-            }
-            HeaderTool {
-                text: root.compact-header ? "" : "Сохранить как…";
-                icon: @image-url("icons/menu-save-as.svg");
-                left-side: true; hint: "Сохранить как… (Ctrl+Shift+S)";
-                clicked => { root.save(true); }
-            }
-            Divider {}
-            HeaderTool { icon: @image-url("icons/md-folder.svg"); active: root.project-open; left-side: true; hint:"Папка Markdown"; clicked=>{root.project();} }
-            HeaderTool { icon: @image-url("icons/md-library.svg"); left-side: true; hint:"Библиотека и заметки"; clicked=>{ Desk.action("section",0); } }
-            if root.reading || root.width > 1070px : Text { text: root.live ? "Live Preview" : root.typing ? "Исходник" : "Markdown"; color: Theme.title; font-size: 14px; font-weight: 600; }
-            Rectangle {
-                horizontal-stretch: 1; min-width: 10px;
-                if root.data.dirty : Text {
-                    text: parent.width >= 106px ? "  •  Не сохранено" : "•";
-                    vertical-alignment: center; font-size: 12px; color: Theme.accent;
-                    accessible-label: "Не сохранено";
+        visible: !root.planning;
+        if root.side && !root.passive : CommandBar {
+            join-left: true;
+            HorizontalLayout {
+                padding-left: 8px; padding-right: 8px; spacing: 4px; cross-axis-alignment: center;
+                z: 1;
+                HeaderTool {
+                    primary: root.data.dirty; icon: @image-url("icons/save.svg");
+                    left-side: true; hint: "Сохранить конспект (Ctrl+S)";
+                    clicked => { root.save(false); }
                 }
-            }
-            if root.reading && root.data.range-text != "" : CopyTool {
-                small: root.small; clicked => { root.tool("read-copy"); }
-            }
-            if root.reading : FindTool { small: root.small; active: root.search-open; clicked => { root.find(); } }
-            if root.reading : Divider { }
-            if root.live && !root.selecting && !root.in-table : HeaderTool {
-                icon: @image-url("icons/menu-table.svg"); text: root.compact-header ? "" : "Таблица";
-                hint: "Вставить таблицу"; clicked => { root.tool("table"); }
-            }
-            if root.live && !root.selecting : HeaderTool {
-                icon: @image-url("icons/menu-image.svg"); text: root.compact-header ? "" : "Изображение";
-                hint: "Вставить изображение"; clicked => { root.insert-photo(false,root.a,root.p); }
-            }
-            if root.live && !root.selecting : HeaderTool {
-                icon: @image-url("icons/menu-backlinks.svg"); text: root.compact-header ? "" : "Ссылка";
-                hint: "Вставить ссылку (Ctrl+K)"; clicked => { root.tool("link"); }
-            }
-            if root.data.editing : HeaderTool {
-                icon: root.typing ? @image-url("icons/menu-view.svg") : @image-url("icons/menu-source.svg");
-                text: root.width < 720px ? "" : (root.typing ? "Live Preview" : "Исходник");
-                hint: root.typing ? "Вернуться в Live Preview" : "Показать исходник";
-                active: root.typing; clicked => { root.tool("mode"); }
-            }
-            EditTool {
-                format: "MD"; active: root.data.editing;
-                accessible-label: root.data.editing ? "Просмотр Markdown (Ctrl+E)" : "Правка Markdown (Ctrl+E)";
-                clicked => { root.toggle(); } }
-        }
-        if !root.fullscreen : Rectangle { height: 1px; background: Theme.line; }
-        Rectangle { height: root.search-open ? Theme.find-height : 0px; }
-        area := Rectangle {
-            vertical-stretch: 1;
-            editor := TextEdit {
-                    visible: root.typing;
-                    enabled: root.typing; x: 10px; y: 10px;
-                    width: max(0px,parent.width - 20px); height: parent.height - 20px;
-                    font-family: root.family == "" ? "Segoe UI" : root.family;
-                    font-size: root.reading-size; wrap: word-wrap; accessible-label: "Текст Markdown";
-                    key-pressed(event) => {
-                        if event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt {
-                            if event.text.to-lowercase() == "ф" || event.text.to-lowercase() == "a" { editor.select-all(); return accept; }
-                            if event.text.to-lowercase() == "с" || event.text.to-lowercase() == "c" { editor.copy(); return accept; }
-                            if event.text.to-lowercase() == "м" || event.text.to-lowercase() == "v" { editor.paste(); return accept; }
-                            if event.text.to-lowercase() == "ч" || event.text.to-lowercase() == "x" { editor.cut(); return accept; }
-                        }
-                        return reject;
-                    }
-
-                    edited => { if root.typing { root.input(self.text); } }
-            }
-            preview := ListView {
-                visible: !root.typing;
-                width: parent.width; height: parent.height;
-                for block[i] in root.data.blocks : row := Rectangle {
-                    width: parent.visible-width;
-                    private property <bool> hovered: root.over-text && !block.hidden && (root.live || root.reading) && root.pointer-y >= self.absolute-position.y && root.pointer-y < self.absolute-position.y + self.height;
-                    changed hovered => {if self.hovered {root.hover-row=i;}}
-                    private property <bool> picked: root.dragging ? (i>=min(root.drag-from,root.hover-row) && i<=max(root.drag-from,root.hover-row)) : (root.data.marked && i>=min(root.data.origin,root.data.tip) && i<=max(root.data.origin,root.data.tip));
-                    private property <length> margin: max(8px, ceil((self.width - 818px)/2px) * 1px);
-                    private property <length> edge: max(self.margin, root.show-tools ? bar.width + 16px : 0px);
-                    private property <length> gap: i == 0 ? 16px : block.head || block.level > 0 ? 8px : block.header ? 10px : 0px;
-                    private property <length> indent: min(5, max(0, block.callout - 1)) * 14px;
-                    // Room for the pictogram on the left and the fold button on the right.
-                    private property <length> lead: block.head ? 24px : 0px;
-                    private property <length> trail: block.head && block.fold != 0 ? 32px : block.callout > 0 ? 6px : 0px;
-                    private property <length> table-inset: block.table ? 10px : 0px;
-                    private property <length> content-width: max(1px, self.width - self.edge - min(self.margin, max(8px,self.width - self.edge - 818px)) - self.indent - self.lead - self.trail - 2 * self.table-inset);
-                    private property <bool> math-edit: root.live && block.math-first > 0
-                        && root.data.row + 1 >= block.math-first && root.data.row + 1 <= block.math-last
-                        && (root.data.row + 1 != block.math-last || root.data.caret < root.data.blocks[block.math-last - 1].cells[0].bytes)
-                        && (root.data.row + 1 != block.math-first || root.data.caret > 0);
-                    private property <bool> inline-math: !block.table && block.cells.length > 0 && block.cells[0].formula != "";
-                    private property <bool> show-source: !block.hidden && (block.math-first > 0 ? self.math-edit
-                        : root.live || self.inline-math || (!block.covered && block.science == ""));
-                    private property <bool> show-figure: !block.hidden && block.science != "" && !self.inline-math && !self.math-edit;
-                    private property <length> source-height: self.show-source ? cells.preferred-height : 0px;
-                    height: block.hidden ? 0px : self.source-height + (self.show-figure ? figure.height + 8px : 0px) + self.gap + (block.table ? 1px : 0px) + (i == root.data.blocks.length - 1 ? 36px : 0px);
-                    private property <int> serial: root.serial;
-                    function reveal(offset:length) {
-                        if root.search-open && root.reading && i == root.data.row { root.revealed = root.serial; }
-                        let top = self.absolute-position.y - preview.absolute-position.y + self.gap + offset;
-                        let bottom = top + (offset > 0px ? 34px : min(cells.height,preview.visible-height - 24px));
-                        if top < 0px { preview.content-y = min(0px,preview.content-y - top + 12px); }
-                        else if bottom > preview.visible-height {
-                            preview.content-y = max(min(0px,preview.visible-height - preview.content-height),preview.content-y - bottom + preview.visible-height - 12px);
-                        }
-                    }
-                    changed serial => {
-                        if root.current && !root.typing && i == root.data.row {
-                            row.reveal(root.search-open ? 1px : 0px);
-                        }
-                    }
-                    // Each physical line paints its slice of the callout box.
-                    if !block.hidden && block.callout > 1 : Rectangle {
-                        x: row.edge; y: 0px; width: max(1px, row.width - row.edge * 2);
-                        height: max(0px, row.height - (i == root.data.blocks.length - 1 ? 36px : 0px));
-                        background: root.tone-color(block.outer).transparentize(0.9);
-                        Rectangle { x: 0px; width: 3px; background: root.tone-color(block.outer); }
-                    }
-                    if !block.hidden && block.callout > 0 : Rectangle {
-                        x: row.edge + row.indent; y: block.head ? row.gap : 0px;
-                        width: max(1px, row.width - row.edge * 2 - row.indent);
-                        height: max(0px, row.height - self.y - (i == root.data.blocks.length - 1 ? 36px : 0px));
-                        background: root.tone-color(block.tone).transparentize(0.88);
-                        Rectangle { x: 0px; width: 3px; background: root.tone-color(block.tone); }
-                    }
-                    if !block.hidden && block.head : Text {
-                        x: row.edge + row.indent + 8px; y: row.gap + 4px; width: 20px;
-                        text: block.tone == 1 ? "≡" : block.tone == 2 ? "ⓘ" : block.tone == 3 ? "☑" : block.tone == 4 ? "✦"
-                            : block.tone == 5 ? "✔" : block.tone == 6 ? "?" : block.tone == 7 ? "⚠" : block.tone == 8 ? "✖"
-                            : block.tone == 9 ? "⚡" : block.tone == 10 ? "✱" : block.tone == 11 ? "☰" : block.tone == 12 ? "❝" : "✎";
-                        color: root.tone-color(block.tone); font-family: "Segoe UI Symbol"; font-weight: 700;
-                        font-size: root.reading-size;
-                    }
-                    Rectangle {
-                        visible: row.show-source && (block.callout == 0 || block.code || block.table);
-                        x: row.edge + row.indent + row.table-inset; y: row.gap; width: row.content-width; height: cells.height + (block.table ? 1px : 0px);
-                        background: block.table ? Theme.line : block.code || block.muted ? Theme.panel
-                            : !root.data.editing && root.serial > 0 && i == root.data.row ? Theme.search : transparent;
-                    }
-                    if !block.hidden && row.picked : Rectangle { x: row.edge - 4px; y:row.gap; height:cells.height; width: 3px; background: Theme.accent; }
-                    figure := ScienceFigure {
-                        visible: row.show-figure;
-                        x: row.edge + row.indent + (row.show-source ? 0px : row.lead);
-                        y: row.gap + row.source-height + 3px;
-                        width: row.content-width;
-                        drawing: row.show-figure ? root.science(block.science,block.body,self.width/1px,1,root.reading-size/1px,root.family,-1,1px/1phx) : {};
-                        if root.live && block.math-first > 0 : TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                // The first content line normally follows the opening dollars.
-                                let target = block.math-first + 1 == block.math-last ? block.math-first - 1 : block.math-first;
-                                let pos = target < block.math-first ? 2 : 0;
-                                root.action("math-focus",target,0,"",pos,pos);
-                            }
-                        }
-                        fallback: root.live ? "" : block.body;
-                        link(url) => { root.link(url); }
-                    }
-                    cells := HorizontalLayout {
-                        visible: row.show-source;
-                        x: row.edge + row.indent + row.lead + row.table-inset; y: row.gap; width: row.content-width; height: self.preferred-height;
-                        spacing: block.table ? 1px : 0px; padding-left: block.table ? 1px : 0px; padding-right: block.table ? 1px : 0px;
-                        for cell[j] in block.cells : LiveCell {
-                            cell: cell; block: block; control: root.control; picked: row.picked;
-                            pointer-x: root.pointer-x; pointer-y: root.pointer-y;
-                            user-font: root.family;
-                            ink-paper: block.callout > 0 ? Theme.paper.mix(root.tone-color(block.tone), 12%)
-                                : block.header || block.muted ? Theme.panel : Theme.paper;
-                            clipboard-id: root.clipboard-id; clipboard-op: root.clipboard-op;
-                            claim-clipboard(id) => {
-                                if id == root.clipboard-done { return false; }
-                                root.clipboard-done = id;
-                                return true;
-                            }
-                            file-path: root.data.file-path;
-                            links: cell.link-source != "" && (!self.current || !self.live || root.control)
-                                ? root.science("links",cell.link-source,self.formula-width/1px,cell.align,self.text-size/1px,self.text-family,-1,1) : {};
-                            load-photo(base,src)=>{return root.load-photo(base,src);}
-                            paste-photo(a,p)=>{return root.insert-photo(true,a,p);}
-                            edit-photo(photo)=>{root.edit-photo(i,j,photo);}
-                            formula: cell.formula != "" ? root.science("inline",root.live && block.table ? cell.raw : cell.formula,self.formula-width/1px,cell.align,self.text-size/1px,self.text-family,self.insertion,1px/1phx) : {};
-                            pick(part,x) => {
-                                let pos = cell.formula-offset + root.math-hit(part,self.text-size/1px,self.text-family,x);
-                                root.action("math-focus",i,j,"",pos,pos);
-                            }
-                            runs: self.live && self.current && !block.code && !block.divider && !block.rule ? root.styles(cell.raw,Desk.version) : [];
-                            request: root.query-row == i && j == 0 ? root.query : 0;
-                            target-x:root.pointer-x; target-y:root.pointer-y;
-                            measured(pos) => {
-                                root.action(root.reading ? "read-span" : pos < 0 ? "range" : "span",root.query-start,i,"",root.query-anchor,pos);
-                                root.query-row = -1;
-                            }
-                            scale: root.scale;
-                            searching: root.reading && root.search-open;
-                            selected-hit: root.selected-hit;
-                            partial: (root.selecting || (root.reading && !block.table)) && root.data.precise && (i == root.data.origin || i == root.data.tip);
-                            from-byte: i == min(root.data.origin,root.data.tip) ? root.data.first-byte : 0;
-                            to-byte: i == max(root.data.origin,root.data.tip) ? root.data.last-byte : root.reading ? cell.display-bytes : cell.bytes;
-                            reading: root.reading; live: root.live; current: !root.selecting && root.data.row == i && root.data.col == j;
-                            serial: root.serial; anchor: root.data.anchor; caret: root.data.caret;
-                            background: row.picked && !self.partial ? Theme.selected : block.header ? Theme.panel : block.table ? Theme.paper : transparent;
-                            command(cmd,v,a,p) => { root.a = a; root.p = p; root.action(cmd,i,j,v,a,p); }
-                            link(url) => { root.link(url); }
-                            reveal(offset) => { row.reveal(offset); }
-                            selection(a,p) => { root.a = a; root.p = p; if root.reading { root.read-col = j; } }
-                            hints: root.hint-open;
-                            options: root.data.choices.length > 0;
-                            locate(x,y) => {
-                                root.hint-x = x - area.absolute-position.x;
-                                root.hint-y = y - area.absolute-position.y - preview.content-y;
-                            }
-                        }
-                    }
-                    if !block.hidden && block.head && block.fold != 0 : Rectangle {
-                        x: row.width - row.edge - 30px; y: row.gap + 1px; width: 28px; height: 28px;
-                        border-radius: 6px; background: fold-touch.has-hover ? Theme.hover : transparent;
-                        accessible-role: button;
-                        accessible-label: block.fold == 2 ? "Развернуть выноску" : "Свернуть выноску";
-                        accessible-action-default => { root.action("callout-toggle",i,0,"",0,0); }
-                        Text {
-                            width: parent.width; height: parent.height;
-                            horizontal-alignment: center; vertical-alignment: center;
-                            text: "▸"; transform-rotation: block.fold == 2 ? 0deg : 90deg;
-                            animate transform-rotation { duration: 155ms; easing: ease-out; }
-                            color: root.tone-color(block.tone); font-size: 18px;
-                        }
-                        fold-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.action("callout-toggle",i,0,"",0,0); }
-                        }
-                    }
-                }
-            }
-            bar := MarkdownTools {
-                visible: root.show-tools; x: 6px; y: 6px;
-                private property <int> items: Desk.formatting.length + 3;
-                private property <int> rows: self.items * 35px + 48px <= area.height - 12px ? self.items : ceil(self.items / 2);
-                height: self.expanded ? min(max(36px,area.height - 12px), self.rows * 35px + 48px) : 36px;
-                expanded: root.narrow ? root.narrow-expanded : root.tools-expanded;
-                toggle => {
-                    if root.narrow { root.narrow-expanded = !root.narrow-expanded; }
-                    else { root.tools-expanded = !root.tools-expanded; }
-                }
-                in-table: root.in-table; tool(cmd) => { root.tool(cmd); }
-            }
-            hints := Rectangle {
-                visible: root.hint-open;
-                private property <length> caret-top: root.hint-y + preview.content-y;
-                x: max(4px,min(root.hint-x - 12px,area.width - self.width - 6px));
-                y: max(2px,min(area.height - self.height - 2px,self.caret-top + 27px + self.height > area.height ? self.caret-top - self.height - 4px : self.caret-top + 27px));
-                width: max(1px,min(338px,area.width - 12px));
-                height: 40px + root.data.choices.length * 33px;
-                background: Theme.paper; border-width: 1px; border-color: Theme.line; border-radius: 12px;
-                drop-shadow-blur: 14px; drop-shadow-offset-y: 4px; drop-shadow-color: #24204626;
                 Text {
-                    x: 14px; y: 1px; width: parent.width - 28px; height: 33px;
-                    text: root.data.hint; font-size: 13px; font-weight: 600; color: Theme.secondary;
-                    vertical-alignment: center; overflow: elide;
+                    text: (root.data.dirty ? "• " : "") + root.side-title;
+                    color: root.data.dirty ? Theme.accent : Theme.title;
+                    font-size: 13px; font-weight: 600; min-width: 0px; horizontal-stretch: 1; overflow: elide;
                 }
-                for label[index] in root.data.choices : Rectangle {
-                    x: 5px; y: 34px + index * 33px; width: parent.width - 10px; height: 32px;
-                    border-radius: 7px;
-                    background: index == root.data.choice ? Theme.selected : pick.has-hover ? Theme.panel : transparent;
-                    Text {
-                        x: 10px; width: parent.width - 20px; vertical-alignment: center;
-                        text: label; color: index == root.data.choice ? Theme.accent : Theme.text;
-                        font-size: 14px; overflow: elide;
-                    }
-                    pick := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.action("pick",index,0,"",0,0); }
-                    }
+                if root.live && root.width > 416px : HeaderTool {
+                    icon: @image-url("icons/menu-backlinks.svg"); hint: "Вставить ссылку (Ctrl+K)";
+                    clicked => { root.tool("link"); }
+                }
+                HeaderTool {
+                    icon: root.data.editing ? @image-url("icons/menu-view.svg") : @image-url("icons/menu-source.svg");
+                    hint: root.data.editing ? "Читать конспект (Ctrl+E)" : "Редактировать конспект (Ctrl+E)";
+                    clicked => { root.toggle(); }
+                }
+                HeaderTool {
+                    icon: @image-url("icons/expand.svg"); hint: "Развернуть заметку";
+                    clicked => { root.side-action(true); }
+                }
+                HeaderTool {
+                    icon: @image-url("icons/close.svg"); hint: "Скрыть конспект";
+                    clicked => { root.side-action(false); }
                 }
             }
         }
-        if root.in-table && !root.selecting : Rectangle {
+        if !root.side && !root.passive && !root.fullscreen : CommandBar {
+            join-right: root.primary-paired;
+            z: 1;
+            HorizontalLayout {
+                padding-left: 7px; padding-right: 7px; spacing: root.compact-header ? 3px : 6px; cross-axis-alignment: center;
+                HeaderTool { bar-item: root.roomy-header; icon: @image-url("icons/md-folder.svg"); active: root.project-open; left-side: true; hint:"Папка Markdown"; clicked=>{root.project();} }
+                HeaderTool { bar-item: root.roomy-header; icon: @image-url("icons/md-library.svg"); left-side: true; hint:"Библиотека и заметки"; clicked=>{ Desk.action("section",0); } }
+                Divider {}
+                HeaderTool { bar-item: root.roomy-header;
+                    text: root.bar-span < 720px ? "" : "Сохранить";
+                    primary: root.data.dirty || root.data.file-path == ""; icon: @image-url("icons/save.svg");
+                    enabled: root.data.dirty || root.data.editing || root.data.file-path == "";
+                    left-side: true; hint: "Сохранить (Ctrl+S)";
+                    clicked => { root.save(false); }
+                }
+                HeaderTool { bar-item: root.roomy-header;
+                    text: root.compact-header ? "" : "Сохранить как…";
+                    icon: @image-url("icons/menu-save-as.svg");
+                    left-side: true; hint: "Сохранить как… (Ctrl+Shift+S)";
+                    clicked => { root.save(true); }
+                }
+                HeaderTool { bar-item: root.roomy-header;
+                    text: root.compact-header ? "" : "PDF";
+                    icon: @image-url("icons/md-export.svg");
+                    left-side: true; hint: "Экспортировать в PDF";
+                    clicked => { root.export-pdf(); }
+                }
+                Rectangle { horizontal-stretch: 1; min-width: 10px; }
+                if root.reading && root.data.range-text != "" : CopyTool {
+                    small: root.small; clicked => { root.tool("read-copy"); }
+                }
+                if root.reading : FindTool { small: root.small; active: root.search-open; clicked => { root.find(); } }
+                if !root.reading && (root.typing || root.bar-span >= 1100px || (root.bar-span >= 640px && root.bar-span < 940px)) : HeaderTool { bar-item: root.roomy-header;
+                    icon: @image-url("icons/search.svg"); active: root.finding;
+                    hint: "Найти (Ctrl+F) и заменить (Ctrl+H)";
+                    clicked => { root.tool(root.finding ? "find-close" : "find-open"); }
+                }
+                if root.reading : Divider { }
+                if root.live && !root.in-table && (root.bar-span >= 1060px || root.selecting || (root.bar-span < 940px && root.bar-span >= 600px)) : HeaderTool { bar-item: root.roomy-header;
+                    icon: @image-url("icons/md-block.svg"); hint: "Вставить блок кода (Ctrl+Shift+K)";
+                    clicked => { root.tool("fenced-code"); }
+                }
+                if root.live && root.width >= 380px : HeaderTool { bar-item: root.roomy-header;
+                    icon: @image-url("icons/md-lines.svg"); active: Desk.line-numbers;
+                    hint: Desk.line-numbers ? "Скрыть номера строк" : "Показать номера строк";
+                    clicked => { Desk.line-numbers = !Desk.line-numbers; }
+                }
+                if root.live && root.width >= 460px && !root.selecting && !root.in-table : HeaderTool { bar-item: root.roomy-header;
+                    icon: @image-url("icons/menu-table.svg"); text: root.compact-header ? "" : "Таблица";
+                    hint: "Вставить таблицу"; clicked => { root.tool("table"); }
+                }
+                if root.live && root.width >= 420px && !root.selecting : HeaderTool { bar-item: root.roomy-header;
+                    icon: @image-url("icons/menu-image.svg"); text: root.compact-header ? "" : "Изображение";
+                    hint: "Вставить изображение"; clicked => { root.insert-photo(false,root.a,root.p); }
+                }
+                if root.live && root.width >= 420px && !root.selecting : HeaderTool { bar-item: root.roomy-header;
+                    icon: @image-url("icons/menu-backlinks.svg"); text: root.compact-header ? "" : "Ссылка";
+                    hint: "Вставить ссылку (Ctrl+K)"; clicked => { root.tool("link"); }
+                }
+                if root.data.editing : HeaderTool { bar-item: root.roomy-header;
+                    icon: root.typing ? @image-url("icons/menu-view.svg") : @image-url("icons/menu-source.svg");
+                    text: root.bar-span < 720px ? "" : (root.typing ? "К заметке" : "Исходник");
+                    hint: root.typing ? "Вернуться к правке с форматированием" : "Показать исходник";
+                    active: root.typing; clicked => { root.tool("mode"); }
+                }
+                EditTool {
+                    compact: root.width < 600px;
+                    bar-item: root.roomy-header;
+                    format: "MD"; active: root.data.editing;
+                    accessible-label: root.data.editing ? "Просмотр Markdown (Ctrl+E)" : "Правка Markdown (Ctrl+E)";
+                    clicked => { root.toggle(); } }
+            }
+        }
+        if !root.passive && root.data.disk-warning != "" : VerticalLayout {
+            padding-left: 12px; padding-right: 12px; spacing: 3px;
+            Text {
+                text: root.data.disk-warning; color: Theme.warning; font-size: 13px;
+                height: 22px; vertical-alignment: center; overflow: elide;
+            }
+            HorizontalLayout {
+                height: 34px; spacing: 5px;
+                if root.data.can-reload : Button {
+                    text: "Сравнить"; primary: true; clicked => { root.tool("compare-disk"); }
+                }
+                Button {
+                    text: "Сохранить как…"; clicked => { root.save(true); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+        if root.finding : FindBar {
+            data: root.data.finder;
+            action(cmd,text) => { root.action(cmd,0,0,text,0,0); }
+        }
+        body := Rectangle {
+            vertical-stretch: 1;
+            changed height => {
+                root.report-viewport();
+                if root.finding && root.live && root.data.finder.total > 0 {
+                    root.jump-row = root.data.row;
+                    root.jump-attempts = 0;
+                    align-jump.running = true;
+                    clear-jump.running = true;
+                }
+            }
+            changed y => { root.report-viewport(); }
+            area := Rectangle {
+                x: 0px; y: 0px;
+                background: Theme.paper; clip: true;
+                width: parent.width;
+                height: parent.height;
+                source-metrics := Text {
+                    visible: false; text: "М"; font-size: editor.font-size; font-family: editor.font-family;
+                }
+                source-probe := CaretProbe {
+                    line-height: source-metrics.preferred-height;
+                    place(pos) => { editor.set-selection-offsets(pos,pos); return editor.cursor-position-byte-offset; }
+                }
+                source-view := ScrollView {
+                    visible: root.typing;
+                    x: 16px; y: 10px;
+                    width: max(0px,parent.width - 32px); height: max(0px,parent.height - 20px);
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height,editor.preferred-height);
+                    editor := TextInput {
+                        enabled: root.typing; single-line: false; page-height: source-view.visible-height;
+                        color: Theme.md-ink; selection-background-color: Theme.accent; selection-foreground-color: Theme.on-accent;
+                        vertical-alignment: top;
+                        font-family: root.family == "" ? "Segoe UI" : root.family;
+                        font-size: root.reading-size; wrap: word-wrap; accessible-label: "Текст Markdown";
+                        cursor-position-changed(pos) => {
+                            if !root.typing {return;}
+                            source-probe.cursor-x = pos.x; source-probe.cursor-y = pos.y;
+                            if source-probe.probing {return;}
+                            root.position("find-anchor",-1,0,self.anchor-position-byte-offset);
+                            root.position("source",0,0,self.cursor-position-byte-offset);
+                            let top = pos.y + source-view.content-y;
+                            let available = max(0px,source-view.visible-height - root.reading-size * 1.5);
+                            if top < 0px || top > available {
+                                source-view.content-y = clamp((top < 0px ? 0px : available) - pos.y,
+                                    min(0px,source-view.visible-height - source-view.content-height),0px);
+                            }
+                        }
+                        key-pressed(event) => {
+                            if event.modifiers.control && !event.modifiers.alt {
+                                let key = event.text.to-lowercase();
+                                if key == "z" || key == "я" { root.tool(event.modifiers.shift ? "redo" : "undo"); return accept; }
+                                if key == "y" || key == "н" { root.tool("redo"); return accept; }
+                            }
+                            if event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt {
+                                if event.text.to-lowercase() == "ф" || event.text.to-lowercase() == "a" { editor.select-all(); return accept; }
+                                if event.text.to-lowercase() == "с" || event.text.to-lowercase() == "c" { editor.copy(); return accept; }
+                                if event.text.to-lowercase() == "м" || event.text.to-lowercase() == "v" { editor.paste(); return accept; }
+                                if event.text.to-lowercase() == "ч" || event.text.to-lowercase() == "x" { editor.cut(); return accept; }
+                            }
+                            return reject;
+                        }
+
+                        edited => { if root.typing { root.input(self.text); } }
+                    }
+                }
+                preview := ListView {
+                    visible: !root.typing;
+                    // The vertical scrollbar ends on the flat part of the outer edge.
+                    x: 0px; y: 0px;
+                    width: max(0px, parent.width - ((root.side || root.passive) && !root.fullscreen ? 12px : 0px));
+                    height: parent.height;
+                    for block[i] in root.data.blocks : row := Rectangle {
+                        width: parent.visible-width;
+                        private property <length> top: self.absolute-position.y - preview.absolute-position.y;
+                        private property <length> bottom: self.top + self.height;
+                        // ListView may recycle the same first/last delegate
+                        // after a page jump, changing only its model index.
+                        // Before ListView positions its delegates they all have
+                        // y=0. Only row zero can be first at the scroll origin.
+                        private property <int> at-top: !root.typing && (preview.content-y >= -0.5px
+                            ? i == 0 : self.top <= 0px && self.bottom > 0px) ? i : -1;
+                        private property <int> at-bottom: !root.typing && self.top < preview.visible-height
+                            && (self.bottom >= preview.visible-height || i == root.data.blocks.length - 1) ? i : -1;
+                        init => {
+                            if self.at-top >= 0 { root.first-row = i; }
+                            if self.at-bottom >= 0 { root.last-row = i; }
+                        }
+                        changed at-top => { if self.at-top >= 0 { root.first-row = i; } }
+                        changed at-bottom => { if self.at-bottom >= 0 { root.last-row = i; } }
+                        private property <bool> hovered: root.over-text && !block.hidden && (root.live || root.reading) && root.pointer-y >= self.absolute-position.y && root.pointer-y < self.absolute-position.y + self.height;
+                        changed hovered => {if self.hovered {root.hover-row=i;}}
+                        // Use the frozen release coordinates. The pointer may have
+                        // left the row before the deferred measure callback runs.
+                        private property <int> drop-id: root.quote-request;
+                        changed drop-id => {
+                            if self.drop-id <= 0 || !root.drop-inside || root.typing || block.hidden
+                                || root.drop-y < self.absolute-position.y { return; }
+                            if i == root.data.blocks.length - 1 && root.drop-y >= self.absolute-position.y + self.height - 36px {
+                                root.quote-drop(self.drop-id,-1,root.quote-bytes);
+                            } else if root.drop-y < self.absolute-position.y + self.height {
+                                if !self.show-source || block.cells.length == 0 { root.quote-drop(self.drop-id,i,-1); }
+                                else {
+                                    root.quote-query = self.drop-id;
+                                    root.query-row = i;
+                                    root.query += 1;
+                                }
+                            }
+                        }
+                        private property <bool> picked: root.dragging ? (i>=min(root.drag-from,root.hover-row) && i<=max(root.drag-from,root.hover-row)) : (root.data.marked && i>=min(root.data.origin,root.data.tip) && i<=max(root.data.origin,root.data.tip));
+                        // Keep the byte range for copying. Only an endpoint that cuts
+                        // through the text needs the native input for painting.
+                        private property <bool> first-picked: i == (root.dragging ? min(root.drag-from,root.hover-row) : min(root.data.origin,root.data.tip));
+                        private property <bool> partial: self.picked && !root.dragging && root.data.precise && !block.table && block.cells.length > 0
+                            && ((self.first-picked && root.data.first-byte > 0)
+                                || (i == max(root.data.origin,root.data.tip)
+                                    && root.data.last-byte < (root.reading ? block.cells[0].display-bytes : block.cells[0].bytes)));
+                        private property <length> margin: max(8px, ceil((self.width - 818px)/2px) * 1px);
+                        private property <length> edge: max(self.margin, (root.show-tools ? bar.width + 16px : 8px) + root.fold-gutter
+                            + (root.numbered ? root.number-width + 8px : 0px));
+                        private property <length> right-gap: min(self.margin, max(8px,self.width - self.edge - 818px));
+                        private property <length> gap: i == 0 ? (root.reading && root.search-open ? 86px : 16px) : block.head || block.level > 0 ? 8px : block.header ? 10px : 0px;
+                        private property <length> indent: min(5, max(0, block.callout - 1)) * 14px;
+                        // Room for the pictogram on the left and the fold button on the right.
+                        private property <length> lead: block.head ? 24px : 0px;
+                        private property <bool> fold-count: block.section-folded && !block.hidden && self.width > 450px;
+                        private property <length> trail: self.fold-count ? 66px : block.head && block.fold != 0 ? 32px : block.callout > 0 ? 6px : 0px;
+                        private property <length> table-inset: block.table ? 10px : 0px;
+                        private property <length> content-width: max(1px, self.width - self.edge - self.right-gap - self.indent - self.lead - self.trail - 2 * self.table-inset);
+                        private property <bool> math-edit: root.live && block.math-first > 0
+                            && root.data.row + 1 >= block.math-first && root.data.row + 1 <= block.math-last
+                            && (root.data.row + 1 != block.math-last || root.data.caret < root.data.blocks[block.math-last - 1].cells[0].bytes)
+                            && (root.data.row + 1 != block.math-first || root.data.caret > 0);
+                        private property <bool> inline-math: !block.table && block.cells.length > 0 && block.cells[0].formula != "";
+                        // Structural lines keep their source indices, but only
+                        // occupy space while their Markdown is being edited.
+                        private property <bool> collapsed: (block.divider || block.fence)
+                            && !(root.live && root.data.row == i && !root.selecting);
+                        private property <bool> show-source: !block.hidden && !self.collapsed && (block.math-first > 0 ? self.math-edit
+                            : root.live || self.inline-math || (!block.covered && block.science == ""));
+                        private property <bool> show-figure: !block.hidden && block.science != "" && !self.inline-math && !self.math-edit;
+                        private property <bool> code-bar: !block.hidden && self.collapsed && block.code-head;
+                        private property <bool> code-end: !block.hidden && self.collapsed && block.code-tail;
+                        private property <length> source-height: self.show-source ? cells.preferred-height : self.code-bar ? 35px : self.code-end ? 9px : 0px;
+                        private property <length> text-pad: block.table ? 5px : block.level > 0 ? 9px : block.code ? 2px : 4px;
+                        line-metrics := Text {
+                            visible: false; text: "Аg";
+                            font-size: root.note-size(block.level == 1 ? 27px : block.level == 2 ? 22px : block.level > 0 ? 18px : block.code ? 14px : 16px);
+                            font-family: block.code ? "Consolas" : root.family != "" ? root.family : "Segoe UI";
+                            font-weight: block.head ? 700 : block.level > 0 || block.header ? 650 : 400;
+                        }
+                        height: block.hidden ? 0px : self.source-height + (self.show-figure ? figure.height + 8px : 0px) + self.gap + (block.table ? 1px : 0px) + (i == root.data.blocks.length - 1 ? 36px : 0px);
+                        if row.code-bar : Rectangle {
+                            x: row.edge + row.indent; y: row.gap; width: row.content-width; height: row.source-height;
+                            background: Theme.code-bar;
+                            border-top-left-radius: 9px; border-top-right-radius: 9px;
+                            Image {
+                                x: 10px; y: 9px; width: 17px; height: 17px; source: @image-url("icons/md-code.svg");
+                                colorize: Theme.accent; accessible-role: none;
+                            }
+                            Text {
+                                x: 34px; width: max(1px, parent.width - 42px - copy-code.width);
+                                text: block.language; color: lang-zone.has-hover && root.live ? Theme.accent : Theme.text;
+                                font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                            }
+                            lang-zone := TouchArea {
+                                enabled: root.live; width: max(0px, parent.width - copy-code.width - 6px);
+                                mouse-cursor: text; clicked => { root.action("code-language",i,0,"",0,0); }
+                            }
+                            copy-code := Tool {
+                                visible: !root.passive; flat: true;
+                                width: root.passive ? 0px : parent.width > 230px ? 118px : 28px;
+                                x: parent.width - self.width - 5px; y: 4px; height: 27px;
+                                icon: @image-url("icons/copy.svg"); icon-size: 15px;
+                                text: parent.width > 230px ? "Копировать" : ""; accessible-label: "Копировать код без разметки";
+                                clicked => { root.action("copy-code",i,0,"",0,0); }
+                            }
+                        }
+                        if row.code-end : Rectangle {
+                            x: row.edge + row.indent; y: row.gap; width: row.content-width; height: row.source-height;
+                            background: Theme.code-paper; border-bottom-left-radius: 9px; border-bottom-right-radius: 9px;
+                        }
+                        if root.numbered && ((row.show-source && row.source-height >= 14px) || row.show-figure) : Text {
+                            x: row.edge - self.width - 8px - root.fold-gutter;
+                            y: row.gap + (block.header ? 1px : 0px)
+                                + (row.show-source && (block.meta == 0 || root.data.row == i)
+                                    ? min(row.text-pad, max(0px,(row.source-height - self.height)/2))
+                                        + root.optical-center(line-metrics.font-metrics,false)
+                                        - root.optical-center(self.font-metrics,true) : 0px);
+                            width: root.number-width;
+                            height: row.show-source ? min(row.source-height,line-metrics.preferred-height)
+                                : min(figure.height, line-metrics.preferred-height);
+                            text: i + 1; font-family: "Consolas"; font-size: 12px;
+                            horizontal-alignment: right; vertical-alignment: center;
+                            color: i == root.data.row ? Theme.accent : Theme.muted.with-alpha(0.65);
+                            accessible-role: none;
+                        }
+                        if !block.hidden && block.level > 0 && block.level <= 2 && row.show-source : Rectangle {
+                            x: row.edge + row.indent + 10px; y: row.gap + row.source-height - 2px;
+                            width: max(1px,row.content-width - 20px); height: 1px;
+                            background: Theme.line;
+                        }
+                        private property <int> serial: root.serial;
+                        private property <length> search-space: root.finding && root.live && root.data.row == i && root.data.finder.total > 0
+                            ? preview.visible-height : 0px;
+                        changed search-space => { if self.search-space > 0px { row.reveal(0px); } }
+                        function reveal(offset:length) {
+                            if root.search-open && root.reading && i == root.data.row { root.revealed = root.serial; }
+                            let top = self.absolute-position.y - preview.absolute-position.y + self.gap + offset;
+                            let bottom = top + (offset > 0px ? 34px : min(cells.height,preview.visible-height - 24px));
+                            let above = root.search-open && root.reading ? 74px : 0px;
+                            if top < above { preview.content-y = min(0px,preview.content-y - top + above + 12px); }
+                            else if bottom > preview.visible-height {
+                                preview.content-y = max(min(0px,preview.visible-height - preview.content-height),preview.content-y - bottom + preview.visible-height - 12px);
+                            }
+                        }
+                        changed serial => {
+                            if root.current && !root.passive && !root.typing && i == root.data.row {
+                                row.reveal(root.search-open ? 1px : 0px);
+                            }
+                        }
+                        // Each physical line paints its slice of the callout box.
+                        if !block.hidden && block.callout > 1 : Rectangle {
+                            x: row.edge; y: 0px; width: max(1px, row.width - row.edge - row.right-gap);
+                            height: max(0px, row.height - (i == root.data.blocks.length - 1 ? 36px : 0px));
+                            background: root.tone-color(block.outer).transparentize(0.9);
+                            Rectangle { x: 0px; width: 3px; background: root.tone-color(block.outer); }
+                        }
+                        if !block.hidden && block.callout > 0 : Rectangle {
+                            x: row.edge + row.indent; y: block.head ? row.gap : 0px;
+                            width: max(1px, row.width - row.edge - row.right-gap - row.indent);
+                            height: max(0px, row.height - self.y - (i == root.data.blocks.length - 1 ? 36px : 0px));
+                            background: root.tone-color(block.tone).transparentize(0.88);
+                            Rectangle { x: 0px; width: 3px; background: root.tone-color(block.tone); }
+                        }
+                        if !block.hidden && block.head : Text {
+                            x: row.edge + row.indent + 8px; y: row.gap + 4px; width: 20px;
+                            text: block.tone == 1 ? "≡" : block.tone == 2 ? "ⓘ" : block.tone == 3 ? "☑" : block.tone == 4 ? "✦"
+                                : block.tone == 5 ? "✔" : block.tone == 6 ? "?" : block.tone == 7 ? "⚠" : block.tone == 8 ? "✖"
+                                : block.tone == 9 ? "⚡" : block.tone == 10 ? "✱" : block.tone == 11 ? "☰" : block.tone == 12 ? "❝" : "✎";
+                            color: root.tone-color(block.tone); font-family: "Segoe UI Symbol"; font-weight: 700;
+                            font-size: root.reading-size;
+                        }
+                        Rectangle {
+                            visible: row.show-source && (block.callout == 0 || block.code || block.table);
+                            x: row.edge + row.indent + row.table-inset; y: row.gap; width: row.content-width; height: cells.height + (block.table ? 1px : 0px);
+                            border-radius: block.muted && !block.table && !block.code ? 10px : 0px;
+                            background: block.table ? Theme.line : block.code ? Theme.code-paper : block.muted ? Theme.panel
+                                : root.reading && root.jump-row == i ? Theme.selected
+                                : root.reading && root.search-open && i == root.data.row ? Theme.search : transparent;
+                        }
+                        if !block.hidden && row.picked : Rectangle {
+                            x: row.edge; y: row.first-picked ? row.gap : 0px;
+                            width: max(1px,row.width - row.edge - row.right-gap);
+                            height: max(0px,row.height - self.y - (i == root.data.blocks.length - 1 ? 36px : 0px));
+                            // Fill the vertical gap before headings too. Table cells
+                            // keep their own background so the grid stays visible.
+                            background: !row.partial && row.show-source && !block.table ? Theme.selected : transparent;
+                            Rectangle { x: -4px; y: 0px; width: 3px; height: parent.height; background: Theme.accent; }
+                        }
+                        figure := ScienceFigure {
+                            passive: root.passive;
+                            visible: row.show-figure;
+                            x: row.edge + row.indent + (row.show-source ? 0px : row.lead);
+                            y: row.gap + row.source-height + 3px;
+                            width: row.content-width;
+                            drawing: row.show-figure ? root.science(block.science,block.body,self.width/1px,1,root.reading-size/1px,root.family,-1,1px/1phx) : {};
+                            if root.live && block.math-first > 0 : TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    // The first content line normally follows the opening dollars.
+                                    let target = block.math-first + 1 == block.math-last ? block.math-first - 1 : block.math-first;
+                                    let pos = target < block.math-first ? 2 : 0;
+                                    root.action("math-focus",target,0,"",pos,pos);
+                                }
+                            }
+                            fallback: root.live ? "" : block.body;
+                            link(url) => { root.link(url); }
+                        }
+                        cells := HorizontalLayout {
+                            visible: row.show-source;
+                            x: row.edge + row.indent + row.lead + row.table-inset; y: row.gap; width: row.content-width; height: self.preferred-height;
+                            spacing: block.table ? 1px : 0px; padding-top: block.header ? 1px : 0px;
+                            padding-left: block.table ? 1px : 0px; padding-right: block.table ? 1px : 0px;
+                            for cell[j] in block.cells : LiveCell {
+                                navigating: root.navigating || root.finding || root.switcher-open; blocked: root.blocked;
+                                cell: cell; block: block; control: root.control; picked: row.picked;
+                                pointer-x: root.pointer-x; pointer-y: root.pointer-y;
+                                passive: root.passive;
+                                family: line-metrics.font-family;
+                                weight: line-metrics.font-weight;
+                                size: line-metrics.font-size;
+                                pad: row.text-pad;
+                                line-height: line-metrics.preferred-height;
+                                ink-paper: block.code ? Theme.code-paper : block.callout > 0 ? root.tone-color(block.tone).mix(Theme.paper, 12%)
+                                    : block.header || block.muted ? Theme.panel : Theme.paper;
+                                clipboard-id: root.clipboard-id; clipboard-op: root.clipboard-op;
+                                claim-clipboard(id) => {
+                                    if id == root.clipboard-done { return false; }
+                                    root.clipboard-done = id;
+                                    return true;
+                                }
+                                file-path: root.data.file-path;
+                                links: cell.link-source != "" && (!self.current || !self.live || root.control)
+                                    ? root.science("links",cell.link-source,self.formula-width/1px,cell.align,self.text-size/1px,self.text-family,-1,1) : {};
+                                load-photo(base,src)=>{return root.load-photo(base,src);}
+                                paste-photo(a,p)=>{return root.insert-photo(true,a,p);}
+                                edit-photo(photo)=>{root.edit-photo(i,j,photo);}
+                                formula: cell.formula != "" ? root.science("inline",root.live && block.table ? cell.raw : cell.formula,self.formula-width/1px,cell.align,self.text-size/1px,self.text-family,self.insertion,1px/1phx) : {};
+                                pick(part,x) => {
+                                    let pos = cell.formula-offset + root.math-hit(part,self.text-size/1px,self.text-family,x);
+                                    root.action("math-focus",i,j,"",pos,pos);
+                                }
+                                runs: block.code && !block.fence && block.language != "" && row.show-source
+                                    ? root.syntax(self.reading ? cell.value : cell.raw,block.language,block.lex-state)
+                                    : self.live && self.current && !block.code && !block.divider && !block.rule ? root.styles(cell.raw,Desk.version) : [];
+                                request: root.query-row == i && j == 0 ? root.query : 0;
+                                target-x: root.quote-query > 0 ? root.drop-x : root.pointer-x;
+                                target-y: root.quote-query > 0 ? root.drop-y : root.pointer-y;
+                                measured(pos) => {
+                                    root.query-row = -1;
+                                    if root.quote-query > 0 {
+                                        let id = root.quote-query;
+                                        root.quote-query = 0;
+                                        root.quote-drop(id,i,pos);
+                                    } else {
+                                        root.action(root.reading ? "read-span" : pos < 0 ? "range" : "span",root.query-start,i,"",root.query-anchor,pos);
+                                    }
+                                }
+                                searching: root.reading && root.search-open;
+                                selected-hit: root.selected-hit;
+                                partial: row.partial;
+                                from-byte: i == min(root.data.origin,root.data.tip) ? root.data.first-byte : 0;
+                                to-byte: i == max(root.data.origin,root.data.tip) ? root.data.last-byte : root.reading ? cell.display-bytes : cell.bytes;
+                                reading: root.reading; live: root.live; current: !root.selecting && root.data.row == i && root.data.col == j;
+                                serial: root.serial; anchor: root.data.anchor; caret: root.data.caret;
+                                background: block.table && row.picked ? Theme.selected : block.header ? Theme.panel : block.table ? Theme.paper : transparent;
+                                command(cmd,v,a,p) => { root.a = a; root.p = p; root.action(cmd,i,j,v,a,p); }
+                                pair(v,a,p,key) => { return root.pair-key(i,j,v,a,p,key); }
+                                link(url) => { root.link(url); }
+                                reveal(offset) => { row.reveal(offset); }
+                                selection(a,p) => {
+                                    root.a = a; root.p = p;
+                                    if root.reading { root.read-col = j; }
+                                    else if root.live && !root.selecting {
+                                        root.position("find-anchor",i,j,a);
+                                        root.position("live",i,j,p);
+                                    }
+                                }
+                                hints: root.hint-open;
+                                options: root.data.choices.length > 0;
+                                hint-selected: root.data.choice >= 0;
+                                locate(x,y) => {
+                                    root.hint-x = x - area.absolute-position.x;
+                                    root.hint-y = y - area.absolute-position.y - preview.content-y;
+                                }
+                            }
+                        }
+                        if !root.passive && !block.hidden && block.section-end > 0 : section-button := Rectangle {
+                            x: row.edge - 19px;
+                            y: row.gap + row.text-pad + (line-metrics.preferred-height - self.height)/2;
+                            width: 24px; height: 24px; border-radius: 6px;
+                            background: section-touch.pressed ? Theme.pressed : section-touch.has-hover ? Theme.hover
+                                : block.section-folded ? Theme.selected : transparent;
+                            accessible-role: button;
+                            accessible-label: (block.section-folded ? "Раскрыть раздел " : "Свернуть раздел ") + block.value;
+                            accessible-action-default => { root.action("section-toggle",i,0,"",0,0); }
+                            Image {
+                                width: 15px; height: 15px;
+                                source: block.section-folded ? @image-url("icons/menu-chevron.svg") : @image-url("icons/down.svg");
+                                colorize: block.section-folded || section-touch.has-hover ? Theme.accent : Theme.muted.with-alpha(0.75);
+                            }
+                            section-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.action("section-toggle",i,0,"",0,0); }
+                            }
+                        }
+                        if row.fold-count : Rectangle {
+                            x: row.width - row.right-gap - self.width - 10px;
+                            y: row.gap + row.text-pad + (line-metrics.preferred-height - self.height)/2;
+                            width: 54px; height: 22px; border-radius: 6px;
+                            background: count-touch.has-hover ? Theme.hover : Theme.row;
+                            Text {
+                                text: "+" + (block.section-end - i - 1);
+                                horizontal-alignment: center; vertical-alignment: center;
+                                font-size: 12px; color: Theme.accent; overflow: elide;
+                            }
+                            count-touch := TouchArea {
+                                enabled: !root.passive; mouse-cursor: pointer;
+                                clicked => { root.action("section-toggle",i,0,"",0,0); }
+                            }
+                        }
+                        if !root.passive && !block.hidden && block.head && block.fold != 0 : Rectangle {
+                            x: row.width - row.right-gap - 30px; y: row.gap + 1px; width: 28px; height: 28px;
+                            border-radius: 6px; background: fold-touch.has-hover ? Theme.hover : transparent;
+                            accessible-role: button;
+                            accessible-label: block.fold == 2 ? "Развернуть выноску" : "Свернуть выноску";
+                            accessible-action-default => { root.action("callout-toggle",i,0,"",0,0); }
+                            Text {
+                                width: parent.width; height: parent.height;
+                                horizontal-alignment: center; vertical-alignment: center;
+                                text: "▸"; transform-rotation: block.fold == 2 ? 0deg : 90deg;
+                                animate transform-rotation { duration: 155ms; easing: ease-out; }
+                                color: root.tone-color(block.tone); font-size: 18px;
+                            }
+                            fold-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.action("callout-toggle",i,0,"",0,0); }
+                            }
+                        }
+                    }
+                }
+                bar := MarkdownTools {
+                    visible: root.show-tools; x: 6px; y: 8px;
+                    available-height: max(36px,area.height - 16px);
+                    expanded: root.narrow ? root.narrow-expanded : root.tools-expanded;
+                    toggle => {
+                        if root.narrow { root.narrow-expanded = !root.narrow-expanded; }
+                        else { root.tools-expanded = !root.tools-expanded; }
+                    }
+                    in-table: root.in-table; tool(cmd) => { root.tool(cmd); }
+                }
+                hints := Rectangle {
+                    visible: root.hint-open;
+                    private property <length> caret-top: root.hint-y + preview.content-y;
+                    x: max(4px,min(root.hint-x - 12px,area.width - self.width - 6px));
+                    y: max(2px,min(area.height - self.height - 2px,self.caret-top + 27px + self.height > area.height ? self.caret-top - self.height - 4px : self.caret-top + 27px));
+                    width: max(1px,min(338px,area.width - 12px));
+                    height: 40px + root.data.choices.length * 33px;
+                    background: Theme.popup; border-width: 1px; border-color: Theme.line; border-radius: Theme.radius-panel;
+                    drop-shadow-blur: 14px; drop-shadow-offset-y: 4px; drop-shadow-color: #24204626;
+                    Text {
+                        x: 14px; y: 1px; width: parent.width - 28px; height: 33px;
+                        text: root.data.hint; font-size: 13px; font-weight: 600; color: Theme.secondary;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    for label[index] in root.data.choices : Rectangle {
+                        x: 5px; y: 34px + index * 33px; width: parent.width - 10px; height: 32px;
+                        border-radius: 7px;
+                        background: index == root.data.choice ? Theme.selected : pick.has-hover ? Theme.panel : transparent;
+                        Text {
+                            x: 10px; width: parent.width - 20px; vertical-alignment: center;
+                            text: label; color: index == root.data.choice ? Theme.accent : Theme.text;
+                            font-size: 14px; overflow: elide;
+                        }
+                        pick := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.action("pick",index,0,"",0,0); }
+                        }
+                    }
+                }
+                PaneCorners { radius: root.pane-radius; join-left: root.side || root.passive; join-right: root.primary-paired; }
+            }
+        }
+        if root.in-table && !root.selecting && !root.fullscreen : Rectangle {
             height: 42px; background: Theme.panel;
             HorizontalLayout {
                 padding-left: 12px; padding-right: 12px; spacing: 5px; cross-axis-alignment: center;
@@ -1196,7 +1814,7 @@ export component MarkdownPanel inherits Rectangle {
                 }
             }
         }
-        if root.data.refs-open : Rectangle {
+        if root.data.refs-open && !root.passive && !root.fullscreen : Rectangle {
             height: min(208px,max(119px,root.height * 0.36)); background: Theme.panel;
             VerticalLayout {
                 padding-left: 14px; padding-right: 14px;
@@ -1222,30 +1840,95 @@ export component MarkdownPanel inherits Rectangle {
                 }
             }
         }
-        if !root.fullscreen : Rectangle { height: 1px; background: Theme.line; }
-        HorizontalLayout {
-            visible: !root.fullscreen; height: root.fullscreen ? 0px : Theme.footer-height;
-            padding-left: 15px; padding-right: 12px; cross-axis-alignment: center; spacing: 6px;
-            for cmd[i] in Desk.tools : Tool {
-                visible: i < (root.width < 720px ? 2 : root.width < 940px ? 3 : 5);
-                text: cmd.label; width: self.visible ? self.preferred-width : 0px;
-                active: cmd.key == "refs" && root.data.refs-open;
-                clicked => {
-                    if cmd.key == "refs" { root.refs(-1); }
-                    else { Desk.action(cmd.key,0); }
+        if root.side && !root.passive : CommandBar {
+            join-left: true; bottom: true;
+            HorizontalLayout {
+                padding-left: 8px; padding-right: 6px; spacing: 4px; cross-axis-alignment: center;
+                Tool {
+                    height: 28px;
+                    icon: @image-url("icons/outline.svg"); accessible-label: "Оглавление (Ctrl+Shift+O)";
+                    clicked => { root.tool("nav-outline"); }
                 }
+                if root.data.status == "" || root.width >= 480px : SaveState {
+                    compact: true; unsaved: root.data.dirty || root.data.file-path == "";
+                }
+                Text {
+                    horizontal-stretch: 1; min-width: 0px; overflow: elide;
+                    text: root.data.status; font-size: 12px; color: Theme.secondary;
+                }
+                ZoomTools { compact: true; percent: root.percent; change(delta) => { root.zoom(delta); } }
             }
-            Text { horizontal-stretch: 1; text: root.data.status; font-size: 12px; color: Theme.secondary; min-width: 0px; overflow: elide; }
-            if root.width > 1230px : Text { text: root.selecting ? "Выделено строк · " + (abs(root.data.tip - root.data.origin)+1) : root.in-table ? "Tab · Ячейка     Enter · Строка     Ctrl+Enter · Выйти" : root.live ? "Строка " + (root.data.row + 1) + "     Ctrl+клик · Перейти     Esc · Просмотр" : root.typing ? "Ctrl+S · Сохранить     Esc · Просмотр" : "Ctrl+клик · Ссылка     Ctrl+E · Правка"; font-size: 12px; color: Theme.muted; }
-            ZoomTools { percent: root.percent; change(delta) => { root.zoom(delta); } }
-            Divider { }
-            Tool {
-                icon: @image-url("icons/width.svg"); text: "Сбросить"; enabled: root.percent != 100;
-                accessible-label: "Вернуть размер текста 100% (Ctrl+0)";
-                clicked => { root.zoom(0); }
+        }
+        if !root.side && !root.passive && !root.fullscreen : CommandBar {
+            join-right: root.primary-paired;
+            bottom: true;
+            HorizontalLayout {
+                padding-left: 7px; padding-right: 7px; spacing: root.width < 480px ? 2px : 6px; cross-axis-alignment: center;
+                Tool {
+                    text: root.bar-span >= 850px ? "Оглавление" : "";
+                    icon: @image-url("icons/outline.svg");
+                    accessible-label: "Оглавление (Ctrl+Shift+O)";
+                    clicked => { root.tool("nav-outline"); }
+                }
+                Tool {
+                    text: root.bar-span >= 760px ? "Доска" : ""; icon: @image-url("icons/md-kanban.svg");
+                    accessible-label: "Канбан-доска (Ctrl+Shift+2)"; clicked => {root.show-plan(1);}
+                }
+                Tool {
+                    text: root.bar-span >= 760px ? "Гант" : ""; icon: @image-url("icons/md-timeline.svg");
+                    accessible-label: "Диаграмма Ганта (Ctrl+Shift+3)"; clicked => {root.show-plan(2);}
+                }
+                for cmd[i] in Desk.tools : Tool {
+                    visible: root.width >= 550px && i < (root.bar-span < 740px ? 1 : root.bar-span < 940px ? 2 : root.bar-span < 1100px ? 3 : 5);
+                    text: cmd.label; width: self.visible ? self.preferred-width : 0px;
+                    active: cmd.key == "refs" && root.data.refs-open;
+                    clicked => {
+                        if cmd.key == "refs" { root.refs(-1); }
+                        else { Desk.action(cmd.key,0); }
+                    }
+                }
+                Text { horizontal-stretch: 1; text: root.data.status; font-size: 12px; color: Theme.secondary; min-width: 0px; overflow: elide; }
+                if root.width >= 442px : SaveState {
+                    compact: root.bar-span < 1024px;
+                    unsaved: root.data.dirty || root.data.file-path == "";
+                }
+                if root.bar-span >= 1024px && root.data.status == "" && root.data.words > 0 : Text {
+                    text: "Слов · " + root.data.words + (root.bar-span >= 1040px ? "     ≈ " + ceil(root.data.words / 200) + " мин" : "");
+                    font-size: 12px; color: Theme.secondary;
+                    accessible-label: "Слов без блоков кода и метаданных · " + root.data.words;
+                }
+                if root.bar-span >= 1550px && root.data.status == "" : Text {
+                    text: root.selecting ? "Выделено строк · " + (abs(root.data.tip - root.data.origin)+1)
+                        : root.in-table ? "Tab · Ячейка     Enter · Строка     Ctrl+Enter · Выйти"
+                        : root.live ? "Ctrl+клик · Перейти     Esc · Просмотр"
+                        : root.typing ? "Ctrl+S · Сохранить     Esc · Просмотр"
+                        : "Ctrl+клик · Ссылка     Ctrl+E · Правка";
+                    font-size: 12px; color: Theme.muted; min-width: 0px; overflow: elide;
+                }
+                if root.bar-span > 1180px && !root.selecting : Tool {
+                    text: root.live ? "Строка " + (root.data.row + 1) : "К строке";
+                    icon: @image-url("icons/md-lines.svg"); accessible-label: "Перейти к строке (Ctrl+G)";
+                    clicked => { root.tool("nav-line"); }
+                }
+                ZoomTools { percent: root.percent; change(delta) => { root.zoom(delta); } }
+                if root.width >= 332px : Divider { }
+                if root.width >= 332px : Tool {
+                    icon: @image-url("icons/width.svg"); text: root.width >= 620px ? "Сбросить" : ""; enabled: root.percent != 100;
+                    accessible-label: "Вернуть размер текста 100% (Ctrl+0)";
+                    clicked => { root.zoom(0); }
+                }
             }
         }
     }
+    if root.planning : Planner {
+        width: root.width; height: root.height;
+        data: root.data.plan; saved: root.data.file-path != ""; dirty: root.data.dirty;
+        plan(cmd,r,c,p,form) => {root.plan(cmd,r,c,p,form);}
+        link(path) => {root.link(path);}
+        pick-note => {return root.pick-note();}
+        save => {root.save(false);}
+    }
+    if root.planning : PaneCorners { radius: root.pane-radius; join-right: root.primary-paired; }
     menu := MarkdownMenu {
         x: 0px; y: area.absolute-position.y - root.absolute-position.y;
         width: root.width; height: max(0px, root.height - self.y);
@@ -1256,5 +1939,19 @@ export component MarkdownPanel inherits Rectangle {
         selecting: root.selecting; in-table: root.in-table;
         action(cmd) => { root.menu-action(cmd); }
         closed => { root.menu-open(false); }
+    }
+    navigator := MdOutline {
+        visible: root.navigating; z: 3;
+        border-radius: root.pane-radius;
+        x: 0px; y: 0px;
+        width: area.width; height: root.height;
+        preferred-top: area.absolute-position.y - root.absolute-position.y + 12px;
+        ticket: root.data.nav-id; by-line: root.data.nav-mode == 2;
+        tasks: root.data.nav-mode == 3; open-only: root.data.nav-open-only;
+        tasks-done: root.data.nav-tasks-done; tasks-total: root.data.nav-tasks-total;
+        entries: root.data.nav-items; initial: root.data.nav-index;
+        folded: root.data.folded-sections;
+        line: root.data.nav-line; total: root.data.blocks.length;
+        action(cmd,index,query) => { root.action(cmd,index,0,query,0,0); }
     }
 }

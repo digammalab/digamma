@@ -7,69 +7,59 @@ use crate::{
 use pdfium_render::prelude::*;
 use std::sync::atomic::AtomicBool;
 
-/// Independent Rust decoding of every page ever committed in this session,
-/// compared with a fresh PDFium open of the bytes RE-READ from the temporary
-/// file. Other pages and annotations are covered by full structural/byte checks.
+/// The transaction already verified byte equality with the live buffer. Check
+/// the committed digest and the graph on disk, then use the immutable source
+/// (when available) as a separate reference for pages we never edited.
 pub(crate) fn validate_copy(
     pdfium: &Pdfium,
-    expected: &[u8],
+    original: Option<&[u8]>,
+    expected_hash: [u8; 32],
     written: &[u8],
     edited_pages: &std::collections::BTreeSet<u32>,
     targeted_pages: &std::collections::BTreeSet<u32>,
     cancel: &AtomicBool,
 ) -> Result<()> {
     checkpoint(cancel)?;
-    let before = pdf::load(expected)?;
+    require(digest(written) == expected_hash, "save_bytes_mismatch")?;
     let after = pdf::load(written)?;
     let ids = pdf::pages(&after)?;
-    require(
-        integrity::snapshot(&before, 0, cancel)? == integrity::snapshot(&after, 0, cancel)?,
-        "save_structure_mismatch",
-    )?;
-    let original = document(pdfium, expected)?;
+    integrity::snapshot(&after, 0, cancel)?;
+    let original = original.map(|bytes| document(pdfium, bytes)).transpose()?;
     let reopened = document(pdfium, written)?;
     require(
-        original.pages().len() == reopened.pages().len()
+        original
+            .as_ref()
+            .is_none_or(|doc| doc.pages().len() == reopened.pages().len())
             && usize::try_from(reopened.pages().len()).ok() == Some(ids.len()),
         "save_page_count_mismatch",
     )?;
     for (index, id) in ids.iter().enumerate() {
         checkpoint(cancel)?;
         let page = reopened.pages().get(index as i32).map_err(native_error)?;
-        let old_page = original.pages().get(index as i32).map_err(native_error)?;
         let text = page.text().map_err(native_error)?;
-        let old_text = old_page.text().map_err(native_error)?;
-        require(
-            (0..=1_000_000).contains(&text.len()) && (0..=1_000_000).contains(&old_text.len()),
-            "save_text_limit",
-        )?;
-        require(text.all() == old_text.all(), "save_reopened_text_mismatch")?;
-        if edited_pages.contains(&((index + 1) as u32)) {
-            if targeted_pages.contains(&((index + 1) as u32)) {
-                // This revision was proven by a targeted Type1 operator audit
-                // or an annotation addition with the original graph unchanged.
-                // Exact re-read bytes + full structural/resource equality and
-                // fresh native objects/text retain that accepted proof.
-                require(
-                    objects(&page, cancel)? == objects(&old_page, cancel)?,
-                    "save_reopened_style_mismatch",
-                )?;
-                integrity::resources_unchanged(&before, &after, (index + 1) as u32, cancel)?;
+        require((0..=1_000_000).contains(&text.len()), "save_text_limit")?;
+        let number = (index + 1) as u32;
+        if edited_pages.contains(&number) {
+            let objects = objects(&page, cancel)?;
+            if targeted_pages.contains(&number) {
+                // The targeted rewrite already proved the original object
+                // relationships. Check the full resource graph for readability.
+                integrity::validate_resources(&after, &ids, *id, cancel)?;
                 continue;
             }
             let runs = audit::page_runs(&after, *id, cancel)?;
             let independent: Vec<_> = runs.iter().map(|r| r.text.as_str()).collect();
-            let objects = objects(&page, cancel)?;
-            require(
-                objects == self::objects(&old_page, cancel)?,
-                "save_reopened_style_mismatch",
-            )?;
             let native: Vec<_> = objects
                 .iter()
                 .filter(|o| o.kind == "Text")
                 .map(|o| o.text.as_str())
                 .collect();
             require(independent == native, "save_independent_text_mismatch")?;
+        } else if let Some(original) = &original {
+            let old_page = original.pages().get(index as i32).map_err(native_error)?;
+            let old_text = old_page.text().map_err(native_error)?;
+            require((0..=1_000_000).contains(&old_text.len()), "save_text_limit")?;
+            require(text.all() == old_text.all(), "save_reopened_text_mismatch")?;
         }
     }
     checkpoint(cancel)
@@ -105,7 +95,11 @@ fn color(value: PdfColor) -> [u8; 4] {
 fn objects(page: &PdfPage<'_>, cancel: &AtomicBool) -> Result<Vec<Object>> {
     require(page.objects().len() <= 16384, "too_many_native_objects")?;
     let text_page = page.text().map_err(native_error)?;
+    let page_chars = text_page.len();
     let mut bytes = 0;
+    // chars_for_object scans every character on the page. Bound total work
+    // on documents with many fragments ending in actual spaces.
+    let mut remaining = 250_000;
     page.objects()
         .iter()
         .enumerate()
@@ -164,6 +158,25 @@ fn objects(page: &PdfPage<'_>, cancel: &AtomicBool) -> Result<Vec<Object>> {
             };
             if let Some(text) = object.as_text_object() {
                 result.text = text_page.for_object(text);
+                if let Some(raw) = result.text.strip_suffix(' ')
+                    && (1..=remaining).contains(&page_chars)
+                {
+                    remaining -= page_chars;
+                    // PDFium can append a layout separator before the next
+                    // column. A space actually encoded in the PDF must stay.
+                    if let Ok(chars) = text_page.chars_for_object(text)
+                        && chars
+                            .iter()
+                            .map(|c| c.unicode_char())
+                            .eq(raw.chars().map(Some))
+                        && let Some(last) = chars.last_char_index()
+                        && let Ok(next) = text_page.chars().get(last + 1)
+                        && next.unicode_char() == Some(' ')
+                        && next.is_generated().unwrap_or(false)
+                    {
+                        result.text.pop();
+                    }
+                }
                 require(result.text.len() <= 4096, "native_text_object_limit")?;
                 result.font = text.font().name();
                 result.embedded = text.font().is_embedded().map_err(native_error)?;
@@ -247,39 +260,117 @@ pub struct PrepareMetrics {
     pub native_entries: u64,
     pub serialized_candidates: u64,
 }
+
+fn distinct_object<'a>(before: &'a [Object], request: Replacement<'_>) -> Result<&'a Object> {
+    let target = before
+        .get(request.index)
+        .ok_or_else(|| Error::new("invalid_object_index"))?;
+    require(
+        target.fingerprint() == request.fingerprint,
+        "object_fingerprint_mismatch",
+    )?;
+    require(
+        target.text == request.expected
+            && !before.iter().any(|other| {
+                other.index != target.index
+                    && other.kind == "Text"
+                    && (other.text == target.text || other.matrix[4..] == target.matrix[4..])
+                    && other.bounds[0].max(target.bounds[0]) < other.bounds[2].min(target.bounds[2])
+                    && other.bounds[1].max(target.bounds[1]) < other.bounds[3].min(target.bounds[3])
+            }),
+        "native_selection_not_unique_or_stale",
+    )?;
+    Ok(target)
+}
+
+fn same_position(run: &audit::Run, object: &Object) -> bool {
+    run.matrix
+        .iter()
+        .zip(object.matrix)
+        .all(|(a, b)| (*a - f64::from(b)).abs() <= 0.001)
+}
+
+// Keep the native catalog for the caller when a repeat required it during
+// preflight. The ordinal is among text objects only: paths also have PDFium IDs.
+fn strict_audit<'a>(
+    pdfium: &'a Pdfium,
+    source: &'a [u8],
+    parsed: &lopdf::Document,
+    request: Replacement<'_>,
+    replacement: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<(audit::Audit, PdfDocument<'a>, Option<Vec<Object>>)> {
+    let mut loaded = None;
+    let load = || {
+        let doc = document(pdfium, source)?;
+        let page = doc
+            .pages()
+            .get((request.page - 1) as i32)
+            .map_err(native_error)?;
+        let before = objects(&page, cancel)?;
+        drop(page);
+        Ok::<_, Error>((doc, before))
+    };
+    let audit = audit::audit_document(
+        parsed,
+        request.page,
+        request.expected,
+        replacement,
+        cancel,
+        |runs| {
+            let (_, objects) = loaded.insert(load()?);
+            let target = distinct_object(objects, request)?;
+            let ordinal = objects[..request.index]
+                .iter()
+                .filter(|o| o.kind == "Text")
+                .count();
+            require(
+                runs.len() == objects.iter().filter(|o| o.kind == "Text").count()
+                    && runs
+                        .get(ordinal)
+                        .is_some_and(|run| same_position(run, target))
+                    && !runs.iter().enumerate().any(|(i, run)| {
+                        i != ordinal && run.text == request.expected && same_position(run, target)
+                    }),
+                "expected_text_run_not_unique",
+            )?;
+            Ok(ordinal)
+        },
+    )?;
+    match loaded {
+        Some((doc, before)) => Ok((audit, doc, Some(before))),
+        None => Ok((audit, document(pdfium, source)?, None)),
+    }
+}
+
 fn validate_selection(
     page: &PdfPage<'_>,
-    before: &[Object],
+    cached: Option<Vec<Object>>,
     audit: &audit::Audit,
     request: Replacement<'_>,
-) -> Result<()> {
+    cancel: &AtomicBool,
+) -> Result<Vec<Object>> {
     let Replacement {
         index,
-        fingerprint,
         expected,
         replacement,
         ..
     } = request;
-    let target = before
-        .get(index)
-        .ok_or_else(|| Error::new("invalid_object_index"))?;
-    require(
-        target.fingerprint() == fingerprint,
-        "object_fingerprint_mismatch",
-    )?;
+    let before = match cached {
+        Some(before) => before,
+        None => objects(page, cancel)?,
+    };
+    let target = distinct_object(&before, request)?;
     target_geometry(target)?;
     require(
-        target.text == expected && before.iter().filter(|o| o.text == expected).count() == 1,
-        "native_selection_not_unique_or_stale",
+        before.iter().filter(|o| o.text == expected).count()
+            == audit.runs.iter().filter(|r| r.text == expected).count(),
+        "expected_text_run_not_unique",
     )?;
     require(
         target.font == audit.target.font_name
             && (f64::from(target.size) - audit.target.size).abs() <= 0.0001
-            && target
-                .matrix
-                .iter()
-                .zip(audit.target.matrix)
-                .all(|(a, b)| (f64::from(*a) - b).abs() <= 0.001),
+            && same_position(&audit.target, target),
         "native_geometry_or_font_disagrees_with_audit",
     )?;
     if target.embedded {
@@ -304,7 +395,7 @@ fn validate_selection(
             "unqualified_external_font",
         )?;
     }
-    Ok(())
+    Ok(before)
 }
 /// The same original-object checks as replace, without set_text/save/metrics or
 /// publication. The returned UI proof is tied to the caller's exact token.
@@ -316,15 +407,13 @@ pub(crate) fn inspect(
 ) -> Result<()> {
     checkpoint(cancel)?;
     let parsed = pdf::load(source)?;
-    let audit = audit::inspect_document(&parsed, request.page, request.expected, cancel)?;
+    let (audit, doc, before) = strict_audit(pdfium, source, &parsed, request, None, cancel)?;
     integrity::snapshot(&parsed, request.page, cancel)?;
-    let doc = document(pdfium, source)?;
     let page = doc
         .pages()
         .get((request.page - 1) as i32)
         .map_err(native_error)?;
-    let before = objects(&page, cancel)?;
-    validate_selection(&page, &before, &audit, request)?;
+    validate_selection(&page, before, &audit, request, cancel)?;
     checkpoint(cancel)
 }
 pub(crate) fn format_options(
@@ -336,15 +425,13 @@ pub(crate) fn format_options(
 ) -> Result<Vec<crate::formatting::FontChoice>> {
     checkpoint(cancel)?;
     let parsed = pdf::load(source)?;
-    let audit = audit::inspect_document(&parsed, request.page, request.expected, cancel)?;
+    let (audit, doc, before) = strict_audit(pdfium, source, &parsed, request, None, cancel)?;
     integrity::snapshot(&parsed, request.page, cancel)?;
-    let doc = document(pdfium, source)?;
     let page = doc
         .pages()
         .get((request.page - 1) as i32)
         .map_err(native_error)?;
-    let before = objects(&page, cancel)?;
-    validate_selection(&page, &before, &audit, request)?;
+    validate_selection(&page, before, &audit, request, cancel)?;
     let mut result = crate::formatting::choices(&parsed, &audit, key, cancel)?;
     if audit.target.font.map.is_some() {
         result.extend(crate::system_fonts::choices(key, request.page, cancel)?);
@@ -370,26 +457,25 @@ pub(crate) fn replace_formatted(
         "unqualified_request_text",
     )?;
     let mut parsed = pdf::load(source)?;
-    let audit = audit::inspect_document(&parsed, request.page, request.expected, cancel)?;
+    let (audit, doc, before) = strict_audit(pdfium, source, &parsed, request, None, cancel)?;
     let style =
         crate::formatting::resolve(&parsed, &audit, key, style, request.replacement, cancel)?;
     let before_integrity = integrity::snapshot(&parsed, request.page, cancel)?;
     let page_index = (request.page - 1) as i32;
     let before = {
-        let doc = document(pdfium, source)?;
         let page = doc.pages().get(page_index).map_err(native_error)?;
-        let before = objects(&page, cancel)?;
         validate_selection(
             &page,
-            &before,
+            before,
             &audit,
             Replacement {
                 replacement: request.expected,
                 ..request
             },
-        )?;
-        before
+            cancel,
+        )?
     };
+    drop(doc);
     let target = &before[request.index];
     checkpoint(cancel)?;
     metrics.native_entries = metrics.native_entries.saturating_add(1);
@@ -565,15 +651,7 @@ fn targeted_source(
         crate::targeted::available_font(&parsed, request.page, &target.font, truetype)?,
         "type1_profile_unavailable",
     )?;
-    require(
-        target.fingerprint() == request.fingerprint,
-        "object_fingerprint_mismatch",
-    )?;
-    require(
-        target.text == request.expected
-            && before.iter().filter(|o| o.text == request.expected).count() == 1,
-        "native_selection_not_unique_or_stale",
-    )?;
+    distinct_object(&before, request)?;
     require(
         target.kind == "Text" && !target.transparent && target.render_mode == "FilledUnstroked",
         "transparency_or_render_mode",
@@ -594,15 +672,7 @@ fn targeted_source(
             && target.matrix[2].abs() < 0.0001,
         "object_transform_or_bounds",
     )?;
-    let audit = crate::targeted::inspect(
-        &parsed,
-        request.page,
-        request.expected,
-        &target.font,
-        target.size,
-        cancel,
-        truetype,
-    )?;
+    let audit = crate::targeted::inspect(&parsed, request.page, target, &before, cancel, truetype)?;
     Ok((parsed, audit, before))
 }
 pub(crate) fn inspect_targeted(
@@ -708,7 +778,7 @@ pub(crate) fn remove_annotation(
 ) -> Result<Vec<u8>> {
     let e = annotation_entry(pdfium, source, token.key, token.page, token.index, cancel)?;
     require(e.token == token, "annotation_stale_selection")?;
-    let output = crate::annotation::remove(source, token, cancel)?;
+    let (output, removed) = crate::annotation::remove_counted(source, token, cancel)?;
     let before = document(pdfium, source)?;
     let after = document(pdfium, &output)?;
     let a = before
@@ -720,7 +790,7 @@ pub(crate) fn remove_annotation(
         .get((token.page - 1) as i32)
         .map_err(native_error)?;
     require(
-        a.annotations().len() == b.annotations().len() + 1
+        a.annotations().len() == b.annotations().len() + removed
             && objects(&a, cancel)? == objects(&b, cancel)?
             && a.text().map_err(native_error)?.all() == b.text().map_err(native_error)?.all(),
         "annotation_output_mismatch",
@@ -936,6 +1006,23 @@ pub(crate) fn replace_targeted(
     checkpoint(cancel)?;
     Ok(candidate)
 }
+fn check_page_bounds(doc: &lopdf::Document, page: u32, bounds: [f32; 4]) -> Result<()> {
+    // Ink bounds use PDF coordinates. A crop can be inherited or extend
+    // outside the media rectangle. Use the same intersection as annotations.
+    let (_, frame) = audit::annotation_page(doc, page)?;
+    let [left, bottom, right, top] = frame.crop;
+    require(
+        bounds.iter().all(|n| n.is_finite())
+            && bounds[2] > bounds[0]
+            && bounds[3] > bounds[1]
+            && bounds[0] >= left
+            && bounds[1] >= bottom
+            && bounds[2] <= right
+            && bounds[3] <= top,
+        "replacement_outside_page",
+    )
+}
+
 fn placement(
     doc: &lopdf::Document,
     page: u32,
@@ -945,6 +1032,7 @@ fn placement(
     grow: bool,
 ) -> Result<()> {
     let old = &before[index];
+    check_page_bounds(doc, page, new.bounds)?;
     if !grow {
         return require(
             new.bounds[0] >= old.bounds[0] - 2.0
@@ -954,20 +1042,6 @@ fn placement(
             "replacement_exceeds_bounds",
         );
     }
-    let id = audit::edit_page(doc, page)?;
-    let media = pdf::array(
-        pdf::inherited(doc, id, b"MediaBox")?.ok_or_else(|| Error::new("missing_media_box"))?,
-    )?;
-    require(
-        new.bounds.iter().all(|n| n.is_finite())
-            && new.bounds[2] > new.bounds[0]
-            && new.bounds[3] > new.bounds[1]
-            && new.bounds[0] >= 0.0
-            && new.bounds[1] >= 0.0
-            && f64::from(new.bounds[2]) <= pdf::number(&media[2])?
-            && f64::from(new.bounds[3]) <= pdf::number(&media[3])?,
-        "replacement_outside_page",
-    )?;
     for (n, o) in before.iter().enumerate() {
         if n == index || (o.kind == "Text" && o.text.trim().is_empty()) {
             continue;
@@ -1014,31 +1088,18 @@ pub(crate) fn replace(
     let Replacement {
         page: page_number,
         index,
-        fingerprint,
-        expected,
         replacement,
+        ..
     } = request;
     checkpoint(cancel)?;
     let parsed = pdf::load(source)?;
-    let audit = audit::audit_document(&parsed, page_number, expected, replacement, cancel)?;
+    let (audit, doc, before) =
+        strict_audit(pdfium, source, &parsed, request, Some(replacement), cancel)?;
     let before_integrity = integrity::snapshot(&parsed, page_number, cancel)?;
     metrics.native_entries = metrics.native_entries.saturating_add(1);
-    let doc = document(pdfium, source)?;
     let page_index = (page_number - 1) as i32;
     let mut page = doc.pages().get(page_index).map_err(native_error)?;
-    let before = objects(&page, cancel)?;
-    validate_selection(
-        &page,
-        &before,
-        &audit,
-        Replacement {
-            page: page_number,
-            index,
-            fingerprint,
-            expected,
-            replacement,
-        },
-    )?;
+    let before = validate_selection(&page, before, &audit, request, cancel)?;
     let target = &before[index];
     checkpoint(cancel)?;
     let mut object = page.objects().get(index).map_err(native_error)?;
@@ -1080,6 +1141,7 @@ pub(crate) fn replace(
     let new = after
         .get(index)
         .ok_or_else(|| Error::new("invalid_object_index"))?;
+    check_page_bounds(&parsed, page_number, new.bounds)?;
     let mut normalized = new.clone();
     normalized.text = target.text.clone();
     normalized.bounds = target.bounds;
@@ -1097,7 +1159,7 @@ pub(crate) fn replace(
         "independent_output_run_count_mismatch",
     )?;
     for (old, new) in audit.runs.iter().zip(after_runs) {
-        let wanted = if old.text == expected {
+        let wanted = if old.operation == audit.target.operation {
             replacement
         } else {
             &old.text
@@ -1157,7 +1219,9 @@ pub(crate) fn render(
         checkpoint(cancel)?;
         let mut object = page.objects().get(slot).map_err(native_error)?;
         require(
-            object.as_text_object().is_some(),
+            // The paragraph mask can also carry a recognized fraction
+            // rule or accent. Only inactivate these in this private render.
+            object.as_text_object().is_some() || object.as_path_object().is_some(),
             "native_selection_not_unique_or_stale",
         )?;
         object.set_inactive().map_err(native_error)?;

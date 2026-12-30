@@ -26,6 +26,7 @@ struct State {
     tw: f64,
     tz: f64,
     rise: f64,
+    leading: f64,
     clipped: bool,
     ctm: [f64; 6],
 }
@@ -40,6 +41,7 @@ impl Default for State {
             tw: 0.0,
             tz: 100.0,
             rise: 0.0,
+            leading: 0.0,
             clipped: false,
             ctm: audit::IDENTITY,
         }
@@ -176,12 +178,31 @@ pub(crate) fn available_font(
 pub(crate) fn inspect(
     doc: &Document,
     page: u32,
-    expected: &str,
-    font_name: &str,
-    size: f32,
+    target: &crate::native::Object,
+    objects: &[crate::native::Object],
     cancel: &AtomicBool,
     truetype: bool,
 ) -> Result<Audit> {
+    let font_name = target.font.as_str();
+    let expected = compact(&target.text);
+    let same_text = objects
+        .iter()
+        .filter(|o| {
+            o.kind == "Text"
+                && o.font == target.font
+                && (o.size - target.size).abs() <= 0.0001
+                && compact(&o.text) == expected
+        })
+        .count();
+    let ordinal = objects
+        .iter()
+        .take(target.index)
+        .filter(|o| o.kind == "Text")
+        .count();
+    let mut shows = 0;
+    let mut matches = 0;
+    let mut line = audit::IDENTITY;
+    let mut positioned = false;
     let page = audit::edit_page(doc, page)?;
     let resources = pdf::inherited(doc, page, b"Resources")?
         .ok_or_else(|| Error::new("missing_page_resources"))?;
@@ -218,6 +239,40 @@ pub(crate) fn inspect(
                     .ok_or_else(|| Error::new("invalid_numeric_operand"))
                     .and_then(pdf::number)
             };
+            // Text shows advance the text cursor, but leave the line matrix
+            // intact. Only use independently known origins to resolve repeats.
+            if same_text > 1 {
+                match op.operator.as_str() {
+                    "BT" => {
+                        line = audit::IDENTITY;
+                        positioned = true;
+                    }
+                    "Tm" => {
+                        require(a.len() == 6, "invalid_text_matrix")?;
+                        for (n, v) in line.iter_mut().zip(a) {
+                            *n = pdf::number(v)?;
+                        }
+                        positioned = true;
+                    }
+                    "TL" => state.leading = number()?,
+                    "Td" | "TD" | "T*" | "'" | "\"" => {
+                        let (x, y) = if matches!(op.operator.as_str(), "Td" | "TD") {
+                            require(a.len() == 2, "invalid_numeric_operand")?;
+                            let y = pdf::number(&a[1])?;
+                            if op.operator == "TD" {
+                                state.leading = -y;
+                            }
+                            (pdf::number(&a[0])?, y)
+                        } else {
+                            (0., -state.leading)
+                        };
+                        line[4] += line[0] * x + line[2] * y;
+                        line[5] += line[1] * x + line[3] * y;
+                        positioned = true;
+                    }
+                    _ => {}
+                }
+            }
             match op.operator.as_str() {
                 "q" => {
                     require(stack.len() < 64, "invalid_graphics_stack")?;
@@ -263,6 +318,9 @@ pub(crate) fn inspect(
                 "W" | "W*" => state.clipped = true,
                 "Tj" | "TJ" | "'" | "\"" => {
                     require(inside, "unbalanced_text_object")?;
+                    let at_origin = std::mem::take(&mut positioned);
+                    let current = shows;
+                    shows += 1;
                     if op.operator == "\"" {
                         require(a.len() == 3, "invalid_quote_operand")?;
                         state.tw = pdf::number(&a[0])?;
@@ -307,11 +365,27 @@ pub(crate) fn inspect(
                     let Ok((text, advance, space, prefix)) = font.show(op, cancel) else {
                         continue;
                     };
-                    if compact(&text) != compact(expected)
-                        || (state.size - size).abs() > 0.0001
+                    if compact(&text) != expected
+                        || (state.size - target.size).abs() > 0.0001
                         || type1::base_name(font.name()) != font_name
                     {
                         continue;
+                    }
+                    matches += 1;
+                    if same_text > 1 {
+                        if current != ordinal {
+                            continue;
+                        }
+                        let matrix = crate::position::concatenate(state.ctm, line);
+                        require(
+                            at_origin
+                                && prefix.is_empty()
+                                && matrix
+                                    .iter()
+                                    .zip(target.matrix)
+                                    .all(|(a, b)| (*a - f64::from(b)).abs() <= 0.001),
+                            "type1_target_not_unique",
+                        )?;
                     }
                     require(found.is_none(), "type1_target_not_unique")?;
                     require(
@@ -341,6 +415,14 @@ pub(crate) fn inspect(
         }
     }
     require(!inside && stack.is_empty(), "unbalanced_content_state")?;
+    if same_text > 1 && matches != 0 {
+        require(
+            matches == same_text
+                && found.is_some()
+                && shows == objects.iter().filter(|o| o.kind == "Text").count(),
+            "type1_target_not_unique",
+        )?;
+    }
     found.ok_or_else(|| Error::new("type1_profile_unavailable"))
 }
 fn same(a: &Object, b: &Object) -> bool {

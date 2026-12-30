@@ -35,6 +35,8 @@ fn emit(out: &mut Vec<InkRun>, text: &str, range: Range<usize>, style: Style) {
                 file: style.file,
                 marker: style.marker,
                 shade: 0,
+                code_start: 0,
+                code_end: 0,
             });
         }
         start += piece.len();
@@ -116,6 +118,7 @@ pub(super) fn runs(text: &str) -> Vec<InkRun> {
                     if ticks > 0 && ticks * 2 <= s.len() {
                         let body = span.start + ticks..span.end - ticks;
                         emit(&mut out, text, span.start..body.start, marker);
+                        let first = out.len();
                         emit(
                             &mut out,
                             text,
@@ -125,6 +128,12 @@ pub(super) fn runs(text: &str) -> Vec<InkRun> {
                                 ..style
                             },
                         );
+                        // A span can contain several words. Only a caret inside
+                        // these delimiters should activate its editing colour.
+                        for run in &mut out[first..] {
+                            run.code_start = body.start as i32;
+                            run.code_end = body.end as i32;
+                        }
                         emit(&mut out, text, body.end..span.end, marker);
                     }
                 } else if styled {

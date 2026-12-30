@@ -1,7 +1,14 @@
 //! Export only the loaded document raster or its text layer, never UI overlays.
 use crate::{AppWindow, DocumentSession, TabManager};
 use slint::{ComponentHandle, Model, Rgba8Pixel, SharedPixelBuffer};
-use std::{cell::RefCell, io::Write, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+    rc::Rc,
+    thread::{self, JoinHandle},
+};
 
 type Raster = SharedPixelBuffer<Rgba8Pixel>;
 enum Page {
@@ -38,18 +45,20 @@ fn capture(s: &DocumentSession, txt: bool) -> Result<(Page, String), String> {
     Ok((page, name))
 }
 
-fn save(page: Page, name: String) -> Result<(), String> {
-    let ext = match page {
-        Page::Image(_) => "png",
-        Page::Text(_) => "txt",
-    };
-    let Some(mut out) = rfd::FileDialog::new()
-        .set_title("Экспорт текущей страницы")
-        .add_filter(ext, &[ext])
-        .set_file_name(format!("{name}.{ext}"))
-        .save_file()
-    else {
-        return Ok(());
+fn snapshot(tabs: &RefCell<TabManager>, txt: bool) -> Result<(Page, String), String> {
+    let tabs = tabs.borrow();
+    capture(tabs.active().ok_or("Нет документа")?, txt)
+}
+
+fn prepare(
+    tabs: &RefCell<TabManager>,
+    txt: bool,
+    dialog: impl FnOnce(&str, &str) -> Option<PathBuf>,
+) -> Result<Option<(Page, PathBuf)>, String> {
+    let (page, name) = snapshot(tabs, txt)?;
+    let ext = if txt { "txt" } else { "png" };
+    let Some(mut out) = dialog(&name, ext) else {
+        return Ok(None);
     };
     if out.extension().is_none() {
         out.set_extension(ext);
@@ -57,54 +66,143 @@ fn save(page: Page, name: String) -> Result<(), String> {
     if !out.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)) {
         return Err(format!("Выберите имя с расширением .{ext}."));
     }
+    Ok(Some((page, out)))
+}
+
+fn choose_file(name: &str, ext: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Экспорт текущей страницы")
+        .add_filter(ext, &[ext])
+        .set_file_name(format!("{name}.{ext}"))
+        .save_file()
+}
+
+pub(crate) fn persist(
+    out: &Path,
+    write: impl FnOnce(&mut File) -> Result<(), String>,
+) -> Result<(), String> {
     let mut tmp = tempfile::NamedTempFile::new_in(out.parent().ok_or("Выберите папку.")?)
         .map_err(|e| e.to_string())?;
-    match page {
-        Page::Text(text) => tmp.write_all(text.as_bytes()).map_err(|e| e.to_string())?,
-        Page::Image(pixels) => {
-            use image::ImageEncoder;
-            image::codecs::png::PngEncoder::new(tmp.as_file_mut())
-                .write_image(
-                    pixels.as_bytes(),
-                    pixels.width(),
-                    pixels.height(),
-                    image::ExtendedColorType::Rgba8,
-                )
-                .map_err(|e| e.to_string())?;
-        }
-    }
+    write(tmp.as_file_mut())?;
     tmp.as_file().sync_all().map_err(|e| e.to_string())?;
     tmp.persist_noclobber(out)
         .map_err(|e| format!("Выберите свободное имя файла. {}", e.error))?;
     Ok(())
 }
 
+fn save(page: Page, out: &Path) -> Result<(), String> {
+    persist(out, |file| match page {
+        Page::Text(text) => file.write_all(text.as_bytes()).map_err(|e| e.to_string()),
+        Page::Image(pixels) => {
+            use image::ImageEncoder;
+            image::codecs::png::PngEncoder::new(file)
+                .write_image(
+                    pixels.as_bytes(),
+                    pixels.width(),
+                    pixels.height(),
+                    image::ExtendedColorType::Rgba8,
+                )
+                .map_err(|e| e.to_string())
+        }
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct Exporter {
+    choosing: Cell<bool>,
+    worker: RefCell<Option<JoinHandle<()>>>,
+}
+
+impl Exporter {
+    pub(crate) fn start<T: Send + 'static>(
+        &self,
+        ui: &AppWindow,
+        prepare: impl FnOnce() -> Result<Option<(T, PathBuf)>, String>,
+        write: impl FnOnce(T, &Path) -> Result<(), String> + Send + 'static,
+        done: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) -> Result<(), String> {
+        if self.choosing.get()
+            || self
+                .worker
+                .borrow()
+                .as_ref()
+                .is_some_and(|w| !w.is_finished())
+        {
+            return Err("Дождитесь завершения экспорта.".into());
+        }
+        // Reserve before capture and allow the dialog to pump other UI events.
+        self.choosing.set(true);
+        let job = prepare();
+        self.choosing.set(false);
+        let Some((page, out)) = job? else {
+            return Ok(());
+        };
+        if !ui.window().is_visible() {
+            return Ok(());
+        }
+        let weak = ui.as_weak();
+        let worker = thread::Builder::new()
+            .name("paperflow-export".into())
+            .spawn(move || {
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write(page, &out)))
+                        .unwrap_or_else(|_| Err("Не удалось экспортировать документ.".into()));
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if ui.window().is_visible() {
+                        done(result);
+                    }
+                });
+            })
+            .map_err(|e| format!("Не удалось начать экспорт. {e}"))?;
+        self.worker.replace(Some(worker));
+        Ok(())
+    }
+}
+
+impl Drop for Exporter {
+    fn drop(&mut self) {
+        // At shutdown finish publication or temp-file cleanup. The worker never waits for the UI.
+        if let Some(worker) = self.worker.get_mut().take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn report(result: Result<(), String>) {
+    if let Err(message) = result {
+        rfd::MessageDialog::new()
+            .set_title("Digamma · Текущая страница")
+            .set_description(message)
+            .show();
+    }
+}
+
 pub fn install(window: &AppWindow, tabs: &Rc<RefCell<TabManager>>) {
     let weak = window.as_weak();
     let tabs = tabs.clone();
+    let exporter = Exporter::default();
     window.on_output_page(move |action| {
-        #[cfg_attr(not(windows), allow(unused_variables))]
         let Some(ui) = weak.upgrade() else { return };
-        let snapshot = tabs
-            .borrow()
-            .active()
-            .ok_or_else(|| "Нет документа".to_owned())
-            .and_then(|s| capture(s, action == 1));
-        let result = snapshot.and_then(|(page, name)| {
-            if action == 2 {
+        let result = if action == 2 {
+            snapshot(&tabs, false).and_then(|(page, _)| {
+                #[cfg(not(windows))]
+                let _ = page;
                 #[cfg(windows)]
                 if let Page::Image(pixels) = page {
                     return print(&ui, pixels);
                 }
-                return Err("Печать доступна в Windows.".into());
-            }
-            save(page, name)
-        });
-        if let Err(message) = result {
-            rfd::MessageDialog::new()
-                .set_title("Digamma · Текущая страница")
-                .set_description(message)
-                .show();
+                Err("Печать доступна в Windows.".into())
+            })
+        } else {
+            exporter.start(
+                &ui,
+                || prepare(&tabs, action == 1, choose_file),
+                save,
+                report,
+            )
+        };
+        if ui.window().is_visible() {
+            report(result);
         }
     });
 }

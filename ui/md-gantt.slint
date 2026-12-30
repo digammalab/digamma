@@ -1,0 +1,405 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button, Tool } from "controls.slint";
+import { PlanCard, PlanLane, Timeline } from "md-planner-model.slint";
+
+// Keep task names and the two calendar rows fixed while scrolling. Only the
+// visible rows need delegates, and the calendar grid is shared by all bars.
+export component Gantt inherits Rectangle {
+    in property <[PlanCard]> cards;
+    in property <[PlanLane]> lanes;
+    in property <Timeline> timeline;
+    callback action(string, int, int, int);
+    callback link(string);
+    background: Theme.paper;
+    clip: true;
+
+    private property <bool> narrow: root.width < 630px;
+    private property <length> rail: root.width < 500px ? clamp(root.width * 0.43, 110px, 210px)
+        : clamp(round(root.width * 0.31 / 1px) * 1px, 210px, 340px);
+    private property <length> unit: max(0.00001px,root.timeline.day-width * 1px);
+    private property <length> room: max(1px,rows.visible-width - root.rail);
+    private property <length> extent: max(0px,root.timeline.days * root.unit - root.room);
+    // Anchor is an absolute calendar day, so zooming or editing the first
+    // card doesn't move the date the user is looking at.
+    private property <float> anchor;
+    private property <length> offset: clamp((root.anchor > 0 ? root.anchor - root.timeline.origin
+        : root.timeline.focus-day + 0.5) * root.unit - root.room / 2,0px,root.extent);
+    private property <length> today-x: (root.timeline.today + 0.5) * root.unit - root.offset;
+    private property <length> toolbar: 44px;
+    private property <length> header: 62px;
+    private property <length> footer: root.extent > 0px ? 22px : 0px;
+    private property <int> drag-row: -1;
+    private property <length> drag-from;
+    private property <length> drag-at;
+    private property <length> drag-scroll;
+    private property <bool> dragging;
+    private property <int> shift-days: root.dragging ? round((root.drag-at - root.drag-from
+        + root.offset - root.drag-scroll) / root.unit) : 0;
+    private property <bool> dragging-edge: root.dragging && root.drag-row >= 0
+        && (root.drag-at < 24px || root.drag-at > root.room - 24px);
+    changed visible => { if !root.visible { root.cancel-drag(); } }
+    function pan(x: length) {
+        root.anchor = root.timeline.origin + (clamp(x,0px,root.extent) + root.room / 2) / root.unit;
+    }
+    function zoom(delta: int) {
+        if root.anchor <= 0 { root.pan(root.offset); }
+        root.action("zoom",delta,0,0);
+    }
+    function centre(day: float) {
+        root.pan(day * root.unit - root.room / 2);
+    }
+    function cancel-drag() {
+        root.drag-row = -1;
+        root.dragging = false;
+    }
+    function motion(x: length) {
+        root.drag-at = x;
+        if abs(x - root.drag-from) > 3px { root.dragging = true; }
+    }
+    function release(row: int, column: int) {
+        let days = root.shift-days;
+        let moved = root.dragging;
+        root.cancel-drag();
+        if !moved { root.action("edit",row,column,0); }
+        else if days != 0 {
+            root.pan(root.offset);
+            root.action("shift",row,days,0);
+        }
+    }
+    Timer {
+        interval: 40ms; running: root.dragging-edge;
+        triggered => { root.pan(root.offset + (root.drag-at < 24px ? -8px : 8px)); }
+    }
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Escape && root.drag-row >= 0 { root.cancel-drag(); return accept; }
+            if ev.text == Key.LeftArrow { root.pan(root.offset - root.room * 0.7); return accept; }
+            if ev.text == Key.RightArrow { root.pan(root.offset + root.room * 0.7); return accept; }
+            if ev.text == Key.Home { root.centre(root.timeline.today + 0.5); return accept; }
+            return reject;
+        }
+    }
+
+    Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.toolbar; background: Theme.panel;
+        HorizontalLayout {
+            x: 8px; width: max(0px,parent.width - 16px); height: parent.height;
+            spacing: 3px; cross-axis-alignment: center;
+            Tool {
+                icon: @image-url("icons/left.svg"); enabled: root.offset > 0px;
+                accessible-label: "Раньше";
+                clicked => { root.pan(root.offset - root.room * 0.75); }
+            }
+            Button {
+                icon: root.width < 420px ? @image-url("") : @image-url("icons/md-gantt-calendar.svg");
+                text: root.narrow ? "Сегодня" : "Сегодня, " + root.timeline.today-label;
+                label-size: 13px;
+                active: root.today-x >= 0px && root.today-x <= root.room;
+                clicked => { root.centre(root.timeline.today + 0.5); }
+            }
+            Tool {
+                icon: @image-url("icons/right.svg"); enabled: root.offset < root.extent;
+                accessible-label: "Позже";
+                clicked => { root.pan(root.offset + root.room * 0.75); }
+            }
+            if root.width > 515px : Tool {
+                icon: @image-url("icons/fit.svg"); text: root.width >= 730px ? "К задачам" : "";
+                accessible-label: "Вернуться к срокам задач и исходному масштабу";
+                clicked => {
+                    root.anchor = 0;
+                    if root.timeline.zoom != 0 { root.action("zoom",-root.timeline.zoom,0,0); }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.width > 850px && !root.dragging : HorizontalLayout {
+                spacing: 6px; alignment: center; cross-axis-alignment: center;
+                Rectangle { width: 9px; height: 9px; border-radius: 3px; background: Theme.accent; }
+                Text { text: "Открыта"; font-size: 12px; color: Theme.secondary; }
+                Rectangle { width: 6px; }
+                Rectangle { width: 9px; height: 9px; border-radius: 3px; background: Theme.error; }
+                Text { text: "Просрочена"; font-size: 12px; color: Theme.secondary; }
+                Rectangle { width: 6px; }
+                Rectangle { width: 9px; height: 9px; border-radius: 3px; background: Theme.muted; }
+                Text { text: "Выполнена"; font-size: 12px; color: Theme.secondary; }
+            }
+            if root.width > 850px && root.dragging : Text {
+                text: (root.shift-days > 0 ? "+" : "") + root.shift-days + " дн.";
+                font-size: 12px; color: Theme.accent;
+            }
+            if root.width > 850px : Rectangle { horizontal-stretch: 1; }
+            Tool {
+                icon: @image-url("icons/minus.svg"); enabled: root.timeline.can-out;
+                accessible-label: "Уменьшить масштаб календаря";
+                clicked => { root.zoom(-1); }
+            }
+            if root.width >= 348px : Text {
+                width: 68px; horizontal-alignment: center;
+                text: root.timeline.period; font-size: 13px; font-weight: 600; color: Theme.title;
+            }
+            Tool {
+                icon: @image-url("icons/plus.svg"); enabled: root.timeline.can-in;
+                accessible-label: "Увеличить масштаб календаря";
+                clicked => { root.zoom(1); }
+            }
+        }
+    }
+
+    // A band is a month, year or decade. Its caption remains pinned until
+    // the next band reaches the left edge.
+    calendar := Rectangle {
+        x: root.rail; y: root.toolbar; width: root.room;
+        height: max(0px,root.height - root.toolbar - root.footer); clip: true;
+        background: Theme.paper;
+        Rectangle { y: 0px; height: root.header; background: Theme.panel; }
+        for band in root.timeline.bands : Rectangle {
+            x: band.day * root.unit - root.offset; y: 0px; width: band.days * root.unit; height: 24px;
+            visible: self.x + self.width > 0px && self.x < calendar.width;
+            background: Theme.row;
+            Rectangle { x: 0px; width: 1px; background: Theme.line; }
+            Text {
+                x: max(6px,6px - parent.x); width: max(0px,parent.width - self.x - 4px);
+                text: band.title; font-size: 12px; font-weight: 600; color: Theme.title;
+                vertical-alignment: center; overflow: elide;
+            }
+        }
+        for tick in root.timeline.ticks : cell := Rectangle {
+            x: tick.day * root.unit - root.offset; y: 24px; width: tick.days * root.unit;
+            height: max(0px,parent.height - self.y);
+            visible: self.x + self.width > 0px && self.x < calendar.width;
+            private property <bool> today: tick.day == root.timeline.today && tick.days == 1;
+            background: self.today ? Theme.selected.with-alpha(0.66) : tick.weekend ? Theme.row.with-alpha(0.66) : transparent;
+            Rectangle { x: 0px; width: 1px; background: Theme.line.with-alpha(0.66); }
+            if cell.today : Rectangle {
+                x: 2px; y: 2px; width: max(0px,cell.width - 4px); height: 34px;
+                border-radius: 6px; background: Theme.accent;
+            }
+            if tick.weekday != "" : Text {
+                y: 2px; height: 15px; text: tick.weekday; font-size: 11px;
+                color: cell.today ? Theme.on-accent : Theme.muted;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            Text {
+                y: tick.weekday == "" ? 0px : 15px; height: tick.weekday == "" ? 38px : 20px;
+                text: tick.title; font-size: 12px; font-weight: cell.today ? 700 : 500;
+                color: cell.today ? Theme.on-accent : tick.weekend ? Theme.muted : Theme.text;
+                horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+            }
+        }
+        Rectangle {
+            x: root.today-x - 1px; y: root.header; width: 2px;
+            height: max(0px,parent.height - self.y); background: Theme.accent.with-alpha(0.65);
+            Rectangle { x: -3px; y: -4px; width: 8px; height: 8px; border-radius: 4px; background: Theme.accent; }
+        }
+        TouchArea {
+            x: 0px; y: 0px; width: parent.width; height: root.header;
+            mouse-cursor: ew-resize;
+            private property <length> initial;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                    keys.focus(); self.initial = root.offset;
+                }
+            }
+            moved => { if self.pressed { root.pan(self.initial + self.pressed-x - self.mouse-x); } }
+            scroll-event(ev) => { root.pan(root.offset - ev.delta-x - ev.delta-y); return accept; }
+        }
+    }
+    Rectangle {
+        x: 0px; y: root.toolbar; width: root.rail; height: root.header;
+        background: Theme.panel;
+        Text {
+            x: 13px; y: 9px; width: max(0px,parent.width - 20px); height: 23px;
+            text: "Задачи  ·  " + root.cards.length; font-size: 15px; font-weight: 600;
+            color: Theme.title; overflow: elide;
+        }
+        Text {
+            x: 13px; y: 32px; width: max(0px,parent.width - 20px); height: 19px;
+            text: root.timeline.overdue-count > 0
+                ? "Просрочено " + root.timeline.overdue-count + (root.rail >= 230px ? "    Без дат " + (root.cards.length - root.timeline.dated-count) : "")
+                : "С датами " + root.timeline.dated-count + " из " + root.cards.length;
+            font-size: 12px; color: root.timeline.overdue-count > 0 ? Theme.error : Theme.muted; overflow: elide;
+        }
+    }
+    Rectangle { y: root.toolbar - 1px; height: 1px; background: Theme.line; }
+    Rectangle { y: root.toolbar + root.header - 1px; height: 1px; background: Theme.line; }
+    Rectangle { x: root.rail - 1px; y: root.toolbar; height: max(0px,parent.height - self.y); width: 1px; background: Theme.line; }
+
+    rows := ListView {
+        x: 0px; y: root.toolbar + root.header;
+        width: root.width; height: max(0px,root.height - self.y - root.footer);
+        horizontal-scrollbar-policy: always-off;
+        for card in root.cards : row := Rectangle {
+            width: rows.visible-width; height: 54px;
+            private property <bool> held: root.drag-row == card.row && root.dragging;
+            private property <color> ink: card.done ? Theme.muted : card.overdue ? Theme.error : Theme.accent;
+            private property <length> start: card.day * root.unit - root.offset;
+            private property <length> span: card.days * root.unit;
+            private property <length> bar-width: max(11px,self.span - 4px);
+            private property <length> bar-x: self.start + (self.span - self.bar-width) / 2;
+            private property <bool> before: self.start + self.span <= 0px;
+            private property <bool> after: self.start >= root.room;
+            private property <bool> linked: card.link != "";
+            private property <bool> show-jump: root.rail >= (self.linked ? 278px : 215px);
+            private property <string> lane: card.column >= 0 && card.column < root.lanes.length ? root.lanes[card.column].title : "";
+            background: row.held ? Theme.selected.with-alpha(0.5) : edit-hit.has-hover ? Theme.hover : transparent;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line.with-alpha(0.78); }
+            // Task controls are separate from the drag target. A bar never
+            // toggles a checkbox, even if its drop position crosses the rail.
+            check := Rectangle {
+                x: 5px; y: 10px; width: 32px; height: 32px;
+                accessible-role: checkbox; accessible-checkable: true; accessible-checked: card.done;
+                accessible-label: card.title;
+                accessible-action-default => { root.action("toggle",card.row,0,0); }
+                Rectangle {
+                    width: 17px; height: 17px; border-radius: 5px;
+                    background: card.done ? Theme.accent : toggle.has-hover ? Theme.selected : Theme.paper;
+                    border-width: 1.5px; border-color: card.done || toggle.has-hover ? Theme.accent : Theme.muted;
+                    if card.done : Path {
+                        x: 3px; y: 4px; width: 11px; height: 9px;
+                        stroke: Theme.on-accent; stroke-width: 1.7px; fill: transparent;
+                        MoveTo { x: 0; y: 4; } LineTo { x: 4; y: 8; } LineTo { x: 11; y: 0; }
+                    }
+                }
+                toggle := TouchArea { mouse-cursor: pointer; clicked => { root.action("toggle",card.row,0,0); } }
+            }
+            title := Rectangle {
+                x: 40px; width: max(1px,root.rail - self.x - 7px - (row.linked ? 30px : 0px) - (row.show-jump ? 30px : 0px));
+                clip: true;
+                accessible-role: button; accessible-label: card.title + " " + row.lane + " " + card.time-label;
+                accessible-action-default => { root.action("edit",card.row,card.column,0); }
+                Text {
+                    x: 0px; width: parent.width; horizontal-alignment: left;
+                    y: 7px; height: 21px; text: card.title; font-size: 14px; font-weight: 500;
+                    vertical-alignment: center; overflow: elide;
+                    color: edit-hit.has-hover ? Theme.accent : card.done ? Theme.muted : Theme.text;
+                }
+                Text {
+                    x: 0px; width: parent.width; horizontal-alignment: left;
+                    y: 28px; height: 18px; font-size: 12px; overflow: elide;
+                    text: row.lane; color: Theme.muted; vertical-alignment: center;
+                }
+                edit-hit := TouchArea { mouse-cursor: pointer; clicked => { root.action("edit",card.row,card.column,0); } }
+            }
+            if row.linked : Tool {
+                x: title.x + title.width; width: 30px; icon: @image-url("icons/menu-backlinks.svg"); icon-size: 16px;
+                accessible-label: "Открыть заметку " + card.link;
+                clicked => { root.link(card.link); }
+            }
+            if row.show-jump : Tool {
+                x: root.rail - 37px; width: 30px; icon: @image-url("icons/md-gantt-jump.svg"); icon-size: 16px;
+                accessible-label: "К строке " + (card.row + 1);
+                clicked => { root.action("jump",card.row,0,0); }
+            }
+            track := Rectangle {
+                x: root.rail; y: 0px; width: root.room; height: row.height - 1px; clip: true;
+                if !card.dated : Tool {
+                    x: 8px; width: min(max(24px,track.width - 16px),self.preferred-width);
+                    icon: @image-url("icons/md-gantt-calendar.svg"); icon-size: 16px;
+                    text: track.width < 128px ? "" : card.time-label == "" ? "Указать даты" : card.time-label;
+                    accessible-label: "Указать даты задачи " + card.title;
+                    clicked => { root.action("edit",card.row,card.column,0); }
+                }
+                if card.dated && (row.before || row.after) && !row.held : Tool {
+                    x: row.before ? 6px : track.width - self.width - 6px;
+                    width: min(max(24px,track.width - 12px),self.preferred-width);
+                    text: track.width < 109px ? "" : card.time-label;
+                    icon: row.before ? @image-url("icons/left.svg") : @image-url("icons/right.svg");
+                    accessible-label: "Показать период " + card.time-label;
+                    clicked => { root.centre(card.day + card.days / 2); }
+                }
+                if card.dated && ((!row.before && !row.after) || row.held) : bar := Rectangle {
+                    x: row.bar-x; y: 8px; width: row.bar-width; height: 38px;
+                    accessible-role: button; accessible-label: card.title + " " + card.time-label;
+                    accessible-action-default => { root.action("edit",card.row,card.column,0); }
+                    if row.held : Rectangle {
+                        height: 24px; border-width: 1px; border-radius: 6px;
+                        border-color: row.ink.with-alpha(0.45); background: row.ink.with-alpha(0.06);
+                    }
+                    strip := Rectangle {
+                        x: row.held ? root.shift-days * root.unit : 0px; width: bar.width; height: 25px;
+                        border-radius: min(7px,self.width/2);
+                        background: row.held ? row.ink : row.ink.mix(Theme.paper,Theme.dark ? 26% : 14%);
+                        border-width: 1px; border-color: drag.has-hover ? row.ink : row.ink.with-alpha(0.55);
+                        Rectangle { x: 0px; width: min(parent.width,5px); border-radius: 4px; background: row.ink; }
+                    }
+                    Text {
+                        private property <length> on-screen: max(0px,min(track.width,bar.x + strip.x + strip.width) - max(0px,bar.x + strip.x));
+                        private property <bool> inside: self.on-screen >= self.preferred-width + 20px;
+                        private property <length> left: bar.x + strip.x;
+                        private property <length> right: self.left + strip.width;
+                        x: (self.inside ? max(0px,self.left) + 10px
+                            : self.right + self.preferred-width + 10px < track.width ? self.right + 8px : max(4px,self.left - self.preferred-width - 8px)) - bar.x;
+                        text: row.held ? (root.shift-days > 0 ? "+" : "") + root.shift-days + " дн." : card.time-label;
+                        width: self.preferred-width; font-size: 12px; font-weight: 600; vertical-alignment: center;
+                        color: self.inside && row.held ? Theme.paper : row.ink;
+                    }
+                    drag := TouchArea {
+                        mouse-cursor: move;
+                        pointer-event(ev) => {
+                            let at = self.absolute-position.x + self.mouse-x - track.absolute-position.x;
+                            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                keys.focus();
+                                root.drag-row = card.row; root.dragging = false;
+                                root.drag-from = at; root.drag-at = at; root.drag-scroll = root.offset;
+                            } else if ev.kind == PointerEventKind.cancel { root.cancel-drag(); }
+                            else if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left && root.drag-row == card.row {
+                                root.motion(at);
+                                if self.mouse-y < -row.height || self.mouse-y > self.height + row.height
+                                    || at > track.width + 12px || at < -12px { root.cancel-drag(); }
+                                else { root.release(card.row,card.column); }
+                            }
+                        }
+                        moved => {
+                            if self.pressed && root.drag-row == card.row {
+                                root.motion(self.absolute-position.x + self.mouse-x - track.absolute-position.x);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if root.cards.length == 0 : Rectangle {
+        y: rows.y; height: rows.height; background: Theme.paper;
+        VerticalLayout {
+            alignment: center; spacing: 12px;
+            Text {
+                text: "Добавьте первую задачу"; font-size: 16px; font-weight: 600;
+                horizontal-alignment: center; color: Theme.title;
+            }
+            HorizontalLayout {
+                alignment: center;
+                Button {
+                    text: "Добавить задачу"; primary: true; icon: @image-url("icons/plus.svg");
+                    clicked => { root.action("add",-1,0,0); }
+                }
+            }
+        }
+    }
+    if root.extent > 0px : Rectangle {
+        x: root.rail; y: root.height - root.footer; width: root.room; height: root.footer;
+        background: Theme.panel;
+        private property <length> thumb: min(self.width,max(36px,self.width * (root.room / (root.room + root.extent))));
+        private property <length> travel: max(1px,self.width - self.thumb);
+        Rectangle { height: 4px; border-radius: 2px; background: Theme.line; }
+        Rectangle {
+            x: parent.travel * (root.offset / max(1px,root.extent)); width: parent.thumb;
+            height: 8px; border-radius: 4px;
+            background: slide.has-hover || slide.pressed ? Theme.accent : Theme.muted.with-alpha(0.68);
+        }
+        slide := TouchArea {
+            mouse-cursor: ew-resize;
+            private property <length> grab;
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                    let delta = self.mouse-x - parent.travel * (root.offset / max(1px,root.extent));
+                    self.grab = delta >= 0px && delta <= parent.thumb ? delta : parent.thumb / 2;
+                    root.pan((self.mouse-x - self.grab) / parent.travel * root.extent);
+                    keys.focus();
+                }
+            }
+            moved => { if self.pressed { root.pan((self.mouse-x - self.grab) / parent.travel * root.extent); } }
+        }
+    }
+}

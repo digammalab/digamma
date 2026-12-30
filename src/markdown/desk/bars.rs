@@ -29,18 +29,10 @@ const NOTE: &[(&str, &str, &str)] = &[
 ];
 
 pub(super) fn source(t: &TabManager) -> Option<String> {
-    let n = t.active()?.markdown.as_ref()?;
-    n.paper.clone().or_else(|| {
-        library::desk(|d| {
-            d.papers
-                .iter()
-                .find(|(_, p)| p.note.is_some() && p.note == n.file.path)
-                .map(|(k, _)| k.clone())
-        })
-    })
+    t.shown_note()?.markdown.as_ref()?.paper_key()
 }
 fn folder_key(t: &TabManager) -> Option<String> {
-    t.active()?
+    t.shown_note()?
         .markdown
         .as_ref()?
         .file
@@ -165,10 +157,25 @@ pub(super) fn change(t: &TabManager, i: i32, op: &str, cmd: &str) -> Result<(), 
     })
 }
 pub(crate) fn sync_tools(ui: &AppWindow, t: &TabManager) {
+    folder::activate(ui, t);
     let d = ui.global::<Desk>();
-    let n = t.active().and_then(|s| s.markdown.as_ref());
+    let book = t.active().is_some_and(|s| s.markdown.is_none());
+    let note = t.shown_note();
+    let n = note.and_then(|s| s.markdown.as_ref());
+    let side = note.filter(|_| book);
+    ui.set_side_title(side.map_or_else(Default::default, |s| file_name(&s.path).into()));
+    if side.is_none() {
+        ui.set_side_focused(false);
+    }
+    if book {
+        ui.set_md_token(n.map_or_else(Default::default, |n| n.view.token.clone()));
+        ui.set_md_editing(n.is_some_and(|n| n.view.editing));
+        if let Some(s) = side {
+            ui.set_side_zoom(s.zoom_percent);
+        }
+    }
     d.set_has_note(n.is_some_and(|n| n.view.editing && !n.view.source));
-    d.set_has_book(t.active().is_some() && n.is_none());
+    d.set_has_book(book);
     if n.is_none() {
         return;
     }

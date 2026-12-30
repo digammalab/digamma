@@ -5,7 +5,7 @@ use crate::{
     document_worker::WorkerRequest,
     edit_availability::{self, Grade, Issue, Recovery, Scope},
     win_path::display_path,
-    worker_documents::{EditCommand, EditResult},
+    worker_documents::{EditCommand, EditResult, SaveMode},
 };
 use paperflow_edit::formatting::{FontChoice, FontToken, Style};
 use paperflow_edit::session::{Candidate, Direction, Entry, HistoryInfo, ObjectToken};
@@ -50,7 +50,7 @@ enum Operation {
     Preview,
     Commit,
     History,
-    Save,
+    Save(SaveMode),
     Summary,
 }
 struct Pending {
@@ -67,7 +67,7 @@ impl Drop for Pending {
 
 pub enum AfterEdit {
     Select(u32, PageSize, (f32, f32)),
-    Save(std::path::PathBuf),
+    Save(SaveMode, std::path::PathBuf),
     Read,
 }
 
@@ -78,12 +78,15 @@ pub struct State {
     proof_request: Option<Pending>,
     pub proof: Option<Image>,
     pub proof_layout: Option<paperflow_edit::paragraph::ProofLayout>,
+    pub conflict: Option<paperflow_edit::paragraph::Conflict>,
     pub caret_point: Option<(f32, f32)>,
     after_edit: Option<AfterEdit>,
     live_due: Option<std::time::Instant>,
     finish_text: bool,
     pub queued_text: Option<String>,
+    /// Only explicit text editing changes the reader's tools and pointer handling.
     pub mode: bool,
+    annotating: bool,
     /// 0 = exact object, 1 = reflow, 2 = explicit visual correction.
     pub tool: i32,
     pub block_width: Option<f32>,
@@ -123,6 +126,7 @@ pub struct State {
     blocked: bool,
     catalog: Vec<Entry>,
     catalog_page: Option<u32>,
+    scan_ocr: bool,
     pick: Option<(f32, f32)>,
     pending: Option<Pending>,
     commit_ack: Option<Advanced>,
@@ -140,6 +144,7 @@ impl State {
         }
         self.cancel(false, guard, tx);
         self.catalog_page = None;
+        self.scan_ocr = false;
         self.catalog.clear();
         self.denied_page = None;
         self.denied_object = None;
@@ -222,6 +227,9 @@ impl State {
     pub fn mode_available(&self) -> bool {
         !self.blocked
     }
+    pub fn pdf_bound(&self) -> bool {
+        self.bound
+    }
     // Busy is a separate UI constraint. This capability changes only when the
     // exact selected token has passed a read-only audit, never just on a click.
     pub fn can_edit_text(&self) -> bool {
@@ -254,6 +262,7 @@ impl State {
         Some(report)
     }
     fn fail(&mut self, code: &str, context: Scope) {
+        self.conflict = None;
         let issue = Issue::from_code(code, context);
         if !issue.known {
             eprintln!("edit availability: unrecognized refusal {code}");
@@ -263,8 +272,59 @@ impl State {
             self.qualified = None;
         }
         self.notice = format!("{}. {} {}", issue.title, issue.message, issue.action);
+        if code == "unqualified_request_text"
+            && let Some(c) = paperflow_edit::unsupported_symbol(&self.replacement)
+        {
+            self.notice = format!(
+                "Символ «{}» (U+{:04X}). {}",
+                c.escape_debug(),
+                u32::from(c),
+                self.notice
+            );
+        }
         self.issue = Some(issue);
     }
+    fn fail_edit(&mut self, error: &paperflow_edit::Error, context: Scope) {
+        self.fail(error.code, context);
+        if matches!(
+            error.code,
+            "replacement_not_encodable"
+                | "system_font_missing_glyph"
+                | "missing_glyphs"
+                | "type1_missing_glyph"
+                | "russian_requires_embedded_font"
+        ) && let Some(hex) = error.detail.strip_prefix("U+")
+            && (4..=6).contains(&hex.len())
+            && let Ok(code) = u32::from_str_radix(hex, 16)
+            && let Some(symbol) = char::from_u32(code)
+            && paperflow_edit::supported_text(&symbol.to_string())
+        {
+            self.notice = format!("Символ «{symbol}» (U+{code:04X}). {}", self.notice);
+        }
+        if self.tool == 1
+            && let Some(conflict) = error.conflict.as_deref()
+        {
+            self.conflict = Some(*conflict);
+            self.notice = format!(
+                "{} · доступно {} пт, нужно {} пт. {}",
+                if error.code == "paragraph_bounds" {
+                    "Край страницы"
+                } else {
+                    "Пересечение"
+                },
+                conflict.available,
+                conflict.required,
+                if conflict.lift > 0 {
+                    "Сверху есть место для сдвига."
+                } else if conflict.widen > 0 {
+                    "Справа есть место для текста."
+                } else {
+                    "Расширьте рамку или переместите абзац."
+                }
+            );
+        }
+    }
+
     fn clear_assessment(&mut self) {
         self.qualified = None;
         if self.issue.is_none() {
@@ -361,6 +421,7 @@ impl State {
         self.proof_request = None;
         self.proof = None;
         self.proof_layout = None;
+        self.conflict = None;
         self.reply_preview = None;
         self.block_width = None;
         self.caret_point = None;
@@ -497,7 +558,7 @@ impl State {
                     self.choose(key, page, size, point, guard, tx)
                 }
                 AfterEdit::Read => self.cancel(true, guard, tx),
-                AfterEdit::Save(output) => self.save_copy(key, output, tx),
+                AfterEdit::Save(mode, path) => self.save(key, mode, path, tx),
             }
             return;
         }
@@ -570,7 +631,10 @@ impl State {
             || self.pending.as_ref().is_some_and(|p| {
                 matches!(
                     p.operation,
-                    Operation::Prepare | Operation::Commit | Operation::History | Operation::Save
+                    Operation::Prepare
+                        | Operation::Commit
+                        | Operation::History
+                        | Operation::Save(_)
                 )
             })
     }
@@ -585,15 +649,14 @@ impl State {
             && self.candidate.is_none()
     }
     pub fn can_commit(&self) -> bool {
-        self.mode
+        (self.mode || self.annotating)
             && !self.blocked
             && !self.busy()
             && self.candidate.is_some()
             && self.image.is_some()
     }
     pub fn can_history(&self, direction: Direction) -> bool {
-        self.mode
-            && self.bound
+        self.bound
             && !self.blocked
             && !self.busy()
             && !self.changed_draft()
@@ -604,26 +667,37 @@ impl State {
             }
     }
     pub fn can_save(&self) -> bool {
-        self.bound
-            && self.dirty
-            && !self.busy()
-            && !self.changed_draft()
-            && self.candidate.is_none()
+        self.dirty && self.can_export()
     }
-    pub fn save_copy(
+    pub fn can_export(&self) -> bool {
+        self.bound && !self.busy() && !self.changed_draft() && self.candidate.is_none()
+    }
+    pub fn save(
         &mut self,
         key: Key,
-        output: std::path::PathBuf,
+        mode: SaveMode,
+        path: std::path::PathBuf,
         tx: &mpsc::Sender<WorkerRequest>,
     ) {
-        if !self.can_save() {
+        if !self.can_export() || (mode != SaveMode::Detached && !self.dirty) {
+            return;
+        }
+        // Completing a paragraph can defer this action past a change of vault.
+        if mode == SaveMode::Library && crate::library::vault_root().as_ref() != Some(&path) {
+            self.notice = save_error("save_library_path").into();
             return;
         }
         self.save_failure = None;
-        self.notice = "Записываем и проверяем копию PDF…".into();
-        self.send(key, Operation::Save, tx, |cancel| EditCommand::SaveCopy {
+        self.notice = if mode == SaveMode::Library {
+            "Сохраняем PDF в библиотеке…"
+        } else {
+            "Записываем и проверяем копию PDF…"
+        }
+        .into();
+        self.send(key, Operation::Save(mode), tx, |cancel| EditCommand::Save {
             key,
-            output,
+            mode,
+            path,
             cancel,
         });
     }
@@ -684,16 +758,35 @@ impl State {
         });
     }
     pub fn enable(&mut self, key: Key, tx: &mpsc::Sender<WorkerRequest>) {
-        if self.busy() {
-            return;
-        }
-        if self.blocked {
+        if self.busy() || self.blocked {
             return;
         }
         self.mode = true;
+        self.bind_pdf(key, tx);
+    }
+
+    pub fn begin_annotation(
+        &mut self,
+        key: Key,
+        guard: &mut ViewGuard,
+        tx: &mpsc::Sender<WorkerRequest>,
+    ) {
+        if self.busy() || self.blocked || self.changed_draft() || self.candidate.is_some() {
+            return;
+        }
+        self.cancel(false, guard, tx);
+        self.issue = None;
+        self.bind_pdf(key, tx);
+    }
+
+    fn bind_pdf(&mut self, key: Key, tx: &mpsc::Sender<WorkerRequest>) {
         if self.bound {
             if self.issue.is_none() {
-                self.notice = self.hint().into();
+                self.notice = if self.mode {
+                    self.hint().into()
+                } else {
+                    String::new()
+                };
             }
         } else {
             self.issue = None;
@@ -711,9 +804,11 @@ impl State {
         self.proof_request = None;
         self.proof = None;
         self.proof_layout = None;
+        self.conflict = None;
         self.live_due = None;
         self.queued_text = None;
         self.finish_text = false;
+        self.annotating = false;
         self.removing_annotation = false;
         self.reply_preview = None;
         self.annotation_offset = None;
@@ -832,6 +927,7 @@ impl State {
         } else {
             self.catalog.clear();
             self.catalog_page = None;
+            self.scan_ocr = false;
             self.pick = Some(point);
             self.notice = "Читаем текстовые объекты страницы…".into();
             let tool = self.tool;
@@ -895,7 +991,13 @@ impl State {
                     })
             });
             let Some(entry) = selected else {
-                self.notice=if self.tool==2{"Обведите участок мышью или сначала выполните OCR в режиме чтения. Корректор не удаляет исходные данные."}else{"Абзац не найден. Для скана выберите «Корректор»."}.into();
+                self.notice = if self.tool == 2 {
+                    "Обведите участок мышью или сначала выполните OCR в режиме чтения. Корректор не удаляет исходные данные."
+                } else if self.scan_ocr {
+                    "Скан со скрытым текстом. Для видимой правки выберите «Корректор». Оригинал останется в PDF."
+                } else {
+                    "Абзац не найден. Для скана выберите «Корректор»."
+                }.into();
                 return;
             };
             self.selected = Some(Entry {
@@ -1107,7 +1209,7 @@ impl State {
         {
             return false;
         }
-        self.mode = true;
+        self.annotating = true;
         self.selected = None;
         self.reset_format();
         self.qualified = None;
@@ -1152,7 +1254,7 @@ impl State {
         {
             return false;
         }
-        self.mode = true;
+        self.annotating = true;
         self.selected = None;
         self.reset_format();
         self.qualified = None;
@@ -1180,7 +1282,7 @@ impl State {
         {
             return false;
         }
-        self.mode = true;
+        self.annotating = true;
         self.selected = None;
         self.reset_format();
         self.qualified = None;
@@ -1198,6 +1300,7 @@ impl State {
         self.fail(code, Scope::Replacement);
     }
     pub fn advanced(&mut self) {
+        self.annotating = false;
         self.reply_preview = None;
         self.removing_annotation = false;
         self.annotation_offset = None;
@@ -1222,6 +1325,7 @@ impl State {
         self.catalog.clear();
         self.masks.clear();
         self.catalog_page = None;
+        self.scan_ocr = false;
         self.pick = None;
         self.notice = "Изменение применено в сессии. Исходный файл не изменён.".into();
         if let Some(direction) = history_direction {
@@ -1243,6 +1347,7 @@ impl State {
         self.proof_request = None;
         self.proof = None;
         self.proof_layout = None;
+        self.conflict = None;
         self.image = None;
         if self.background.take().is_some() && self.tool == 1 {
             self.qualified = None;
@@ -1299,6 +1404,7 @@ impl State {
                                         "Переносы проверены · Ctrl+Enter — применить.".into()
                                     };
                                 }
+                                self.conflict = None;
                                 self.proof_layout = layout;
                                 self.proof = Some(Image::from_rgba8(
                                     SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
@@ -1318,12 +1424,13 @@ impl State {
                                         | "system_font_ambiguous_glyph"
                                         | "paragraph_output"
                                         | "paragraph_glyph"
+                                        | "paragraph_notation"
                                         | "paragraph_reflow"
                                         | "paragraph_mapping"
                                         | "paragraph_bounds"
                                 ) =>
                             {
-                                self.fail(e.code, Scope::Replacement);
+                                self.fail_edit(&e, Scope::Replacement);
                                 changed = true;
                             }
                             _ => {}
@@ -1369,7 +1476,7 @@ impl State {
                     self.candidate = Some(candidate);
                     if !current
                         || cancelled
-                        || !self.mode
+                        || !(self.mode || self.annotating)
                         || candidate.base != key
                         || !guard.preview(candidate)
                     {
@@ -1390,11 +1497,16 @@ impl State {
                     if summary.conflicted {
                         self.fail("source_conflicted", Scope::Document);
                     }
-                    if self.mode && !cancelled {
-                        self.notice = self.hint().into();
+                    if !cancelled && self.issue.is_none() {
+                        self.notice = if self.mode {
+                            self.hint().into()
+                        } else {
+                            String::new()
+                        };
                     }
                 }
                 Ok(EditResult::Paragraphs(catalog)) if current && !cancelled && self.mode => {
+                    self.scan_ocr = catalog.scan_ocr;
                     self.catalog = catalog.entries;
                     self.block_fonts = catalog.fonts;
                     self.masks = catalog.masks;
@@ -1427,6 +1539,7 @@ impl State {
                         .iter()
                         .all(|e| e.token.key == key && e.token.page == self.page)
                     {
+                        self.scan_ocr = false;
                         self.catalog = entries;
                         self.catalog_page = Some(self.page);
                         if self
@@ -1454,7 +1567,9 @@ impl State {
                         self.assessed(token, key, fonts);
                     }
                 }
-                Ok(EditResult::Preview(frame)) if current && !cancelled && self.mode => {
+                Ok(EditResult::Preview(frame))
+                    if current && !cancelled && (self.mode || self.annotating) =>
+                {
                     if guard.accepts_frame(&frame)
                         && frame.preview == self.candidate
                         && frame.page == self.page
@@ -1502,32 +1617,51 @@ impl State {
                 Ok(EditResult::Saved(receipt)) if current && receipt.key == key => {
                     // A publication may beat cancellation. Never hide a completed
                     // save merely because Esc was pressed just after the commit point.
-                    self.dirty = false;
-                    self.saved_copy = Some(receipt.output.clone());
+                    let Operation::Save(mode) = request.operation else {
+                        return true;
+                    };
+                    if mode != SaveMode::Detached {
+                        self.dirty = false;
+                        self.saved_copy = (mode == SaveMode::Copy).then(|| receipt.output.clone());
+                    }
                     if receipt.source_changed {
                         self.fail("source_conflicted", Scope::Document);
                     }
-                    self.notice = format!(
-                        "Копия сохранена и проверена: {}.{}{}",
-                        display_path(&receipt.output),
-                        if receipt.source_changed {
-                            " Исходник изменился снаружи; сохранена версия текущей сессии. Для дальнейшей правки откройте копию."
-                        } else {
-                            ""
-                        },
-                        receipt
-                            .temporary_left
-                            .map(|p| format!(" Временный файл не удалось удалить: {}", p.display()))
-                            .unwrap_or_default()
-                    );
+                    self.notice = if mode == SaveMode::Library {
+                        "PDF сохранён в библиотеке.".into()
+                    } else {
+                        format!(
+                            "Копия сохранена и проверена: {}.",
+                            display_path(&receipt.output)
+                        )
+                    };
+                    if receipt.source_changed {
+                        self.notice.push_str(
+                            " Файл на диске изменился. Для дальнейшей правки откройте копию.",
+                        );
+                    } else if mode == SaveMode::Detached && self.dirty {
+                        self.notice
+                            .push_str(" Изменения в библиотеке ещё не сохранены.");
+                    }
+                    if let Some(path) = receipt.temporary_left {
+                        self.notice.push_str(&format!(
+                            " Остался временный файл «{}».",
+                            display_path(&path)
+                        ));
+                    }
                 }
                 Err(error) if current => {
                     if request.operation == Operation::Prepare {
+                        self.annotating = false;
                         self.reply_preview = None;
                     }
-                    if request.operation == Operation::Save {
-                        eprintln!("save copy: {error}");
-                        self.notice = save_error(error.code).into();
+                    if let Operation::Save(mode) = request.operation {
+                        self.notice = match (mode, error.code) {
+                            (SaveMode::Library,"save_library_conflict") => format!("{} {}",save_error(error.code),error.detail),
+                            (SaveMode::Library,"save_io_error" | "source_io_error" | "save_publish_error") =>
+                                "Не удалось записать PDF в библиотеку. Проверьте права и свободное место или сохраните копию.".into(),
+                            _ => save_error(error.code).into(),
+                        };
                         self.save_failure = Some(self.notice.clone());
                         self.send(key, Operation::Summary, tx, |_| EditCommand::Summary {
                             key,
@@ -1580,7 +1714,7 @@ impl State {
                             self.replacement.clear();
                             self.reset_format();
                         }
-                        self.fail(error.code, context);
+                        self.fail_edit(&error, context);
                         if matches!(request.operation, Operation::Catalog | Operation::Assess)
                             && let Some(issue) = self.issue.clone()
                         {
@@ -1647,7 +1781,7 @@ impl State {
             }
         }
         if active
-            && self.mode
+            && (self.mode || self.annotating)
             && !self.blocked
             && !self.busy()
             && self.candidate.is_some()
@@ -1665,6 +1799,17 @@ fn save_error(code: &str) -> &'static str {
         "cancelled" => "Сохранение отменено до публикации. Правки остались в сессии.",
         "output_already_exists" => {
             "Файл с таким именем уже существует. Выберите новое имя; правки остались в сессии."
+        }
+        "save_library_path" => {
+            "Проверьте папку подключённой библиотеки. Чтобы сохранить правки отдельно, нажмите Ctrl+Shift+S."
+        }
+        "save_library_links" => {
+            "На этот PDF ведут несколько жёстких ссылок. Сохраните копию под новым именем."
+        }
+        "save_library_conflict" => "Во время записи PDF изменился. Сравните обе версии.",
+        "save_library_unsupported" => "На этой платформе доступно только сохранение копии PDF.",
+        "source_changed" => {
+            "PDF изменён на диске. Чтобы оставить обе версии, сохраните копию по Ctrl+Shift+S."
         }
         "save_original_path" => {
             "Выберите другое имя: исходный файл не перезаписывается. Правки остались в сессии."

@@ -25,6 +25,14 @@ export component EditPanel inherits Rectangle {
     in property <int> undo-steps;
     in property <int> redo-steps;
     in property <string> notice;
+    in property <string> layout-hint;
+    in property <int> unmapped-links;
+    in property <int> break-count;
+    in property <int> lift;
+    callback lift-block();
+    in property <int> widen;
+    callback widen-block();
+    callback review-break();
     in property <string> assessment;
     in-out property <string> replacement;
     in property <[string]> fonts;
@@ -39,7 +47,8 @@ export component EditPanel inherits Rectangle {
     changed selected => {root.tip=""; if !root.selected { root.show-format = false; } }
     private property <bool> format-visible: root.selected && root.show-format;
     private property <length> object-row: root.selected && root.tool == 0 ? 38px : 0px;
-    private property <bool> extra-notice: root.has-issue || root.tool == 2;
+    private property <bool> check-links: root.tool == 1 && root.selected && root.unmapped-links > 0;
+    private property <bool> extra-notice: root.has-issue || root.tool == 2 || root.check-links;
     private property <length> notice-height: root.has-issue ? (root.width < 850px ? 62px : 46px) : 28px;
     out property <length> content-height: 48px + object-row + (format-visible ? 40px : 0px) + (extra-notice ? notice-height : 0px);
     callback return-focus();
@@ -89,7 +98,7 @@ export component EditPanel inherits Rectangle {
             if action == 3 { replacement-input.select-all(); }
         }
     }
-    background: Theme.paper;
+    background: Theme.popup;
     clip:true;
     out property <string> tip;
     out property <length> tip-x;
@@ -98,6 +107,7 @@ export component EditPanel inherits Rectangle {
         else if root.tip == message {root.tip="";}
     }
     changed visible => {root.tip="";}
+    changed has-issue => {root.tip="";}
     Rectangle { y:0px; height:1px; background:Theme.line; }
     modes := HorizontalLayout {
         x:12px; y:8px; width: self.preferred-width; height:32px;
@@ -184,9 +194,26 @@ export component EditPanel inherits Rectangle {
             }
             Text { text:"пт"; color:Theme.muted; font-size:11px; vertical-alignment:center; x:parent.width - size-box.side - 18px; width:18px; }
         }
+        review := Tool {
+            visible:root.selected && root.tool==1 && root.break-count>0 && size-box.x>92px;
+            enabled:!root.busy && root.text-available;
+            width:size-box.x >= 225px ? 106px : 35px; height:30px;
+            x:size-box.x - self.width - 6px;
+            text:size-box.x >= 225px ? "Переносы · " + root.break-count : "↵";
+            accessible-label:"Выделить следующий спорный перенос";
+            changed hovered => {root.describe(self.hovered,"Выделить следующий перенос. Delete соединяет части слова.",self.absolute-position.x);}
+            clicked=>{root.review-break();}
+        }
+        property <length> picker-edge:review.visible ? review.x : size-box.x;
+        hint := Text {
+            visible:root.selected && !root.has-issue && root.layout-hint!="" && area.picker-edge >= self.preferred-width + 168px;
+            text:root.layout-hint; color:Theme.secondary; font-size:12px;
+            width:self.preferred-width; x:area.picker-edge - self.width - 12px;
+            vertical-alignment:center;
+        }
         font-picker := ComboBox {
             visible:root.selected;
-            x:0px; width:max(36px,size-box.x - 8px); height:30px; y:1px;
+            x:0px; width:max(36px,(hint.visible ? hint.x : area.picker-edge) - 8px); height:30px; y:1px;
             model:root.fonts; current-index <=> root.font-index;
             enabled:root.text-available && !root.busy && root.fonts.length>1;
             accessible-label:"Шрифт текста PDF";
@@ -257,14 +284,36 @@ export component EditPanel inherits Rectangle {
     if root.extra-notice : Rectangle {
         y:48px + root.object-row + (root.format-visible ? 40px : 0px); height:root.notice-height;
         background:Theme.panel;
+        property <bool> offer:root.has-issue && (root.lift>0 || root.widen>0) && root.selected;
+        property <length> diagnostics:self.offer && self.width<760px ? 42px : 126px;
         Text {
-            x:16px; width:parent.width - (root.has-issue ? 145px : 30px);
-            text:root.has-issue ? root.notice : "Корректор закроет участок белым. Исходные данные останутся в PDF.";
+            x:16px; width:max(0px,parent.width - (root.has-issue ? parent.diagnostics + 19px : 30px) - (parent.offer ? 150px : 0px));
+            text:root.has-issue ? root.notice : root.check-links ?
+                "Проверьте ссылки после правки. Области перехода остались на прежнем месте (" + root.unmapped-links + ")." :
+                "Корректор закроет участок белым. Исходные данные останутся в PDF.";
             wrap:word-wrap; overflow:elide; color:root.has-issue ? Theme.error : Theme.warning; font-size:12px; vertical-alignment:center;
         }
+        if self.offer : Button {
+            active:true;
+            x:parent.width - parent.diagnostics - 146px; y:(parent.height - 30px)/2; height:30px; width:140px;
+            enabled:!root.busy && root.text-available;
+            text:root.widen>0 ? "Расширить на " + root.widen + " пт" : "Поднять на " + root.lift + " пт";
+            label-size:12px;
+            accessible-label:root.widen>0 ? "Расширить рамку вправо на " + root.widen + " пунктов в предпросмотре" :
+                "Поднять абзац на " + root.lift + " пунктов в предпросмотре";
+            changed hovered => {root.describe(self.hovered,root.widen>0 ?
+                "Расширить рамку вправо и показать новые переносы строк" :
+                "Поднять абзац и проверить, помещается ли текст",self.absolute-position.x);}
+            clicked=>{
+                root.tip="";
+                if root.widen>0 {root.widen-block();} else {root.lift-block();}
+                root.return-focus();
+            }
+        }
         if root.has-issue : Tool {
-            x:parent.width - 126px; y:(parent.height - 30px)/2; height:30px;
-            icon:@image-url("icons/copy.svg"); text:"Диагностика"; label-size:11px;
+            x:parent.width - parent.diagnostics; width:parent.diagnostics - 4px; y:(parent.height - 30px)/2; height:30px;
+            icon:@image-url("icons/copy.svg"); text:parent.diagnostics < 100px ? "" : "Диагностика"; label-size:11px;
+            accessible-label:"Скопировать диагностику";
             clicked=>{root.copy-diagnostics();}
         }
     }

@@ -5,8 +5,13 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::Sender,
 };
+mod adoption;
 pub(crate) mod citation;
+pub(super) mod collection;
+mod formula;
 pub(super) mod index;
+pub(super) mod mdtt;
+mod split;
 mod templates;
 fn file_name(p: &Path) -> String {
     p.file_name()
@@ -54,6 +59,12 @@ fn note_key(s: &crate::DocumentSession) -> &Path {
         .unwrap_or(&s.path)
 }
 
+fn draft_for(t: &TabManager, key: &str) -> Option<PathBuf> {
+    sessions(t)
+        .find(|s| s.markdown.as_ref().and_then(|v| v.paper.as_deref()) == Some(key))
+        .map(|s| s.path.clone())
+}
+
 #[derive(Clone)]
 struct Controller {
     tabs: Rc<RefCell<TabManager>>,
@@ -66,34 +77,41 @@ impl Controller {
     fn list(&self, ui: &AppWindow) {
         let d = ui.global::<Desk>();
         let t = self.tabs.borrow();
+        sync_vault(ui);
         let mut rows = vec![];
         let cache = self.cache.borrow();
         let mut status = match d.get_section() {
             0 => {
                 let mut papers = library::desk(|data| data.papers.clone());
                 for s in sessions(&t).filter(|s| s.markdown.is_none()) {
-                    let k = s.resolved_path.to_string_lossy().into_owned();
+                    let k = collection::managed(&s.resolved_path)
+                        .to_string_lossy()
+                        .into_owned();
                     papers.entry(k.clone()).or_insert_with(|| default_paper(&k));
                 }
                 for (k, p) in papers {
                     let path = Path::new(&k);
-                    let kind = if path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-                    {
-                        "PDF"
-                    } else {
-                        "DjVu"
-                    };
-                    let has_note = p.note.is_some()
-                        || sessions(&t).any(|s| {
-                            s.markdown.as_ref().and_then(|n| n.paper.as_deref()) == Some(k.as_str())
-                        });
-                    let detail = [kind.into(), p.author, p.year, p.doi, file_name(path)]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · ");
+                    let pdf = mdtt::is_pdf(path);
+                    let kind = mdtt::book_type(path);
+                    let has_note = p.note.is_some() || draft_for(&t, &k).is_some();
+                    let m = p.mechanics;
+                    let detail = [
+                        kind.into(),
+                        p.author,
+                        p.year,
+                        p.doi,
+                        m.journal,
+                        m.materials,
+                        m.models,
+                        m.methods,
+                        m.regime,
+                        m.citekey,
+                        file_name(path),
+                    ]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
                     let mut article = row(
                         &k,
                         &p.title,
@@ -106,17 +124,57 @@ impl Controller {
                             } else {
                                 "Создать конспект"
                             },
-                            "Карточка",
+                            if pdf {
+                                "Карточка МДТТ"
+                            } else {
+                                "Карточка"
+                            },
                         ],
                     );
                     article.path = folder::display(path).into();
                     rows.push(article);
                 }
                 rows.sort_by_key(|r| r.label.to_lowercase());
-                "Локальные файлы и открытые книги. Конспект создаётся в новой вкладке до первого сохранения.".to_owned()
+                if library::vault_root().is_some() {
+                    "Добавление и цитирование сохраняют копию книги в библиотеке. Оригинал остаётся на месте.".to_owned()
+                } else {
+                    "Выберите папку библиотеки для хранения книг и конспектов вместе.".to_owned()
+                }
             }
             1 => {
                 if d.get_has_book() {
+                    if let Some(book) = t.active().filter(|s| split::readable(s)) {
+                        let source = collection::managed(&book.resolved_path);
+                        let linked = library::desk(|data| {
+                            data.papers
+                                .get(source.to_string_lossy().as_ref())?
+                                .note
+                                .clone()
+                        });
+                        let selected = book.selection.selected.is_some();
+                        if selected || linked.is_some() {
+                            let title = if selected {
+                                "Цитировать в библиотеку".to_owned()
+                            } else {
+                                format!("Открыть рядом с {}", mdtt::book_type(&book.resolved_path))
+                            };
+                            rows.push(row(
+                                "side",
+                                &title,
+                                split::description(&source, linked.as_deref()),
+                                "§",
+                                [
+                                    if selected {
+                                        "Цитировать"
+                                    } else {
+                                        "Открыть"
+                                    },
+                                    "",
+                                    "",
+                                ],
+                            ));
+                        }
+                    }
                     rows.push(row(
                         "new",
                         "Новая заметка",
@@ -207,7 +265,7 @@ impl Controller {
                         paths.insert(parent.to_owned());
                     }
                 }
-                paths.extend(library::notes_root());
+                paths.extend(folder::search_root(ui, &t));
                 paths.extend(
                     ui.get_project_files()
                         .iter()
@@ -230,6 +288,9 @@ impl Controller {
                 "Значки вкладок и дерева папки. Сначала сохраните новую заметку.".into()
             }
             4 => {
+                let pdf = t
+                    .active()
+                    .is_some_and(|s| s.format == Some(crate::DocumentFormat::Pdf));
                 let add = if d.get_has_note() {
                     "Вставить"
                 } else {
@@ -239,9 +300,22 @@ impl Controller {
                     rows.push(row(
                         name,
                         name,
-                        body.replace('\n', " ").chars().take(100).collect(),
+                        if body.starts_with("{{mdtt}}") {
+                            "Метаданные, свойства материалов, уравнения, методика и результаты"
+                                .into()
+                        } else {
+                            body.replace('\n', " ").chars().take(100).collect()
+                        },
                         "Т",
-                        [add, "Копия", ""],
+                        [
+                            if pdf && body.starts_with("{{mdtt}}") {
+                                "К статье"
+                            } else {
+                                add
+                            },
+                            "Копия",
+                            "",
+                        ],
                     ));
                 }
                 library::desk(|data| {
@@ -295,7 +369,7 @@ impl Controller {
         let path = t
             .active()
             .filter(|s| book && s.markdown.is_none())
-            .map(|s| s.resolved_path.clone());
+            .map(|s| collection::managed(&s.resolved_path));
         if book && path.is_none() {
             return;
         }
@@ -303,13 +377,18 @@ impl Controller {
             .as_ref()
             .map(|p| citation::url(p, None))
             .unwrap_or_default();
-        let chosen = library::notes_root();
-        let root = t
-            .active()
-            .and_then(|s| s.markdown.as_ref()?.file.path.as_ref())
-            .map(|p| folder::scope(p, chosen.as_deref()))
-            .or(chosen);
+        let root = if book {
+            library::notes_root()
+        } else {
+            folder::search_root(ui, &t)
+        };
         let drafts = sessions(&t)
+            .filter(|s| {
+                s.resolved_path.as_os_str().is_empty()
+                    || root
+                        .as_ref()
+                        .is_none_or(|r| folder::contains(r, &s.resolved_path))
+            })
             .filter_map(|s| {
                 Some((
                     note_key(s).to_owned(),
@@ -421,6 +500,15 @@ impl Controller {
             open(ui, &self.tabs, &self.visible, None).map_err(|e| e.to_string())?;
         }
         let mut t = self.tabs.borrow_mut();
+        if body.starts_with("{{mdtt}}")
+            && let Some(source) = paper.as_deref()
+            && let Some(name) = Path::new(source).with_extension("md").file_name()
+            && !sessions(&t).any(|s| s.path.file_name() == Some(name))
+            && let Some(s) = t.active_mut()
+        {
+            // The draft stays untitled until the guarded save. Keep its tab name unique.
+            s.path = PathBuf::from(name);
+        }
         let n = t
             .active_mut()
             .and_then(|s| s.markdown.as_mut())
@@ -448,10 +536,23 @@ impl Controller {
 
     fn paper(&self, ui: &AppWindow, op: &str, k: &str) -> Result<(), String> {
         let d = ui.global::<Desk>();
+        let local;
+        let k = if op != "primary" && library::vault_root().is_some() {
+            local = collection::import(Path::new(k))?;
+            local.to_str().ok_or("Недопустимый путь книги")?
+        } else {
+            k
+        };
         let p =
             library::desk(|data| data.papers.get(k).cloned()).unwrap_or_else(|| default_paper(k));
         match op {
             "extra" => {
+                mdtt::show(
+                    &d,
+                    Path::new(k),
+                    &p,
+                    p.note.is_some() || draft_for(&self.tabs.borrow(), k).is_some(),
+                );
                 d.set_key(k.into());
                 d.set_name(p.title.into());
                 d.set_author(p.author.into());
@@ -460,23 +561,21 @@ impl Controller {
                 d.set_status(folder::display(Path::new(k)).into());
                 d.set_form(1);
             }
-            "secondary" => {
+            "secondary" | "mdtt" => {
                 if let Some(path) = p.note {
                     return self.show_note(ui, &path, None);
                 }
-                let draft = {
-                    let t = self.tabs.borrow();
-                    sessions(&t)
-                        .find(|s| s.markdown.as_ref().and_then(|v| v.paper.as_deref()) == Some(k))
-                        .map(|s| s.path.clone())
-                };
+                let draft = draft_for(&self.tabs.borrow(), k);
                 if let Some(path) = draft {
                     return self.show_note(ui, &path, None);
+                }
+                if op == "mdtt" {
+                    return self.insert(ui, mdtt::template(&p), Some(k.into()), None);
                 }
                 library::edit_desk(|data| {
                     data.papers.entry(k.into()).or_insert(p);
                 })?;
-                let template = templates::BUILTINS[2].1.replace(
+                let template = templates::ARTICLE.replace(
                     "{{selection}}",
                     &format!("[Источник]({}#page=1)", citation::url(Path::new(k), None)),
                 );
@@ -495,6 +594,9 @@ impl Controller {
     }
 
     fn cite(&self, ui: &AppWindow, k: &str) -> Result<(), String> {
+        if k == "side" {
+            return self.show_beside(ui, false);
+        }
         if let Some(id) = k.strip_prefix("back") {
             let cache = self.cache.borrow();
             let (p, line, _) = cache
@@ -503,7 +605,7 @@ impl Controller {
                 .ok_or("Обновите список")?;
             return self.show_note(ui, p, Some(*line));
         }
-        let text = {
+        let (text, adoption) = {
             let t = self.tabs.borrow();
             let book = t
                 .active()
@@ -514,18 +616,26 @@ impl Controller {
                 .ok()
                 .and_then(|id| t.index_for_generation(id))
                 .and_then(|i| t.session_at(i)?.markdown.as_ref()?.file.path.as_deref());
-            let text = citation::quote(book, note)?;
+            let source = collection::import(&book.resolved_path)?;
+            let adoption = adoption::Adoption::plan(&t, book, &source)?;
+            let text = citation::quote_from(book, note, &source)?;
             if text.contains("](digamma-book:") {
-                let key = book.resolved_path.to_string_lossy().into_owned();
+                let key = source.to_string_lossy().into_owned();
                 library::edit_desk(|data| {
                     data.papers
                         .entry(key.clone())
                         .or_insert_with(|| default_paper(&key));
                 })?;
             }
-            text
+            (text, adoption)
         };
-        self.insert(ui, &text, None, Some(k))
+        self.insert(ui, &text, None, Some(k))?;
+        if let Some(adoption) = adoption
+            && let Some(book) = self.tabs.borrow_mut().session_mut(adoption.key.session)
+        {
+            adoption.start(self, ui, book, None);
+        }
+        Ok(())
     }
 
     fn save(&self, ui: &AppWindow, op: &str, i: i32) -> Result<(), String> {
@@ -553,17 +663,31 @@ impl Controller {
             }
         }
         match d.get_form() {
-            1 => library::edit_desk(|data| {
+            1 => {
                 if remove {
-                    data.papers.remove(&key);
+                    library::edit_desk(|data| {
+                        data.papers.remove(&key);
+                    })?;
                 } else {
-                    let p = data.papers.entry(key).or_default();
-                    p.title = name;
-                    p.author = d.get_author().trim().into();
-                    p.year = d.get_year().trim().into();
-                    p.doi = d.get_doi().trim().into();
+                    let current =
+                        library::desk(|data| data.papers.get(&key).cloned()).unwrap_or_default();
+                    let p = mdtt::read(&d, current)?;
+                    if op == "prompt" {
+                        let prompt = mdtt::prompt(&p, Path::new(&key));
+                        arboard::Clipboard::new()
+                            .and_then(|mut cb| cb.set_text(prompt))
+                            .map_err(|_| "Не удалось записать промпт в буфер обмена")?;
+                        d.set_status("Промпт и шаблон скопированы. Приложите статью к запросу в выбранной модели.".into());
+                        return Ok(());
+                    }
+                    library::edit_desk(|data| {
+                        data.papers.insert(key.clone(), p);
+                    })?;
+                    if op == "mdtt" {
+                        return self.paper(ui, op, &key);
+                    }
                 }
-            })?,
+            }
             2 => {
                 let body = d.get_body().to_string();
                 if !remove {
@@ -628,14 +752,51 @@ impl Controller {
 
     fn act(&self, ui: &AppWindow, op: &str, i: i32) -> Result<(), String> {
         let d = ui.global::<Desk>();
+        if matches!(op, "vault" | "disconnect" | "check" | "tree") {
+            if op == "tree" {
+                self.close(ui);
+                ui.invoke_md_project(-4);
+                return Ok(());
+            }
+            if op == "disconnect" {
+                library::close_vault();
+            } else {
+                let root = if op == "check" {
+                    library::vault_root().ok_or("Выберите папку библиотеки")?
+                } else {
+                    let mut dialog = rfd::FileDialog::new().set_title("Папка библиотеки Digamma");
+                    if let Some(dir) = library::notes_root() {
+                        dialog = dialog.set_directory(folder::display(&dir));
+                    }
+                    let Some(chosen) = dialog.pick_folder() else {
+                        return Ok(());
+                    };
+                    chosen
+                };
+                library::open_vault(&root)?;
+            }
+            folder::reset_project(ui, &self.tabs);
+            d.set_version(d.get_version().wrapping_add(1));
+            sync_tools(ui, &self.tabs.borrow());
+            self.list(ui);
+            return Ok(());
+        }
+        if op == "quote-library" {
+            return self.show_beside(ui, true);
+        }
         if matches!(op, "quote-book" | "current-paper") {
             let key = {
                 let tabs = self.tabs.borrow();
                 let book = tabs
                     .active()
-                    .filter(|s| s.format == Some(crate::DocumentFormat::Pdf) && !s.editor.mode)
-                    .ok_or("Откройте PDF для чтения")?;
-                book.resolved_path.to_string_lossy().into_owned()
+                    .filter(|s| split::readable(s))
+                    .ok_or("Откройте PDF или DjVu для чтения")?;
+                let path = if op == "current-paper" {
+                    collection::import(&book.resolved_path)?
+                } else {
+                    book.resolved_path.clone()
+                };
+                path.to_string_lossy().into_owned()
             };
             if op == "quote-book" {
                 return self.act(ui, "section", 1);
@@ -715,19 +876,23 @@ impl Controller {
                     .add_filter("PDF и DjVu", &["pdf", "djvu", "djv"])
                     .pick_files()
                 {
-                    library::edit_desk(|data| {
-                        for path in files {
-                            if crate::is_document_path(&path)
-                                && !supported(&path)
-                                && let Ok(path) = path.canonicalize()
-                            {
-                                let k = path.to_string_lossy().into_owned();
+                    for path in files {
+                        if !crate::is_document_path(&path) || supported(&path) {
+                            continue;
+                        }
+                        let path = path.canonicalize().map_err(|e| e.to_string())?;
+                        if library::vault_root().is_some() {
+                            collection::import(&path)?;
+                            ui.set_project_files(ModelRc::default());
+                        } else {
+                            let k = path.to_string_lossy().into_owned();
+                            library::edit_desk(|data| {
                                 data.papers
                                     .entry(k.clone())
                                     .or_insert_with(|| default_paper(&k));
-                            }
+                            })?;
                         }
-                    })?;
+                    }
                     d.set_query("".into());
                     self.list(ui);
                 }
@@ -739,7 +904,9 @@ impl Controller {
                 d.set_form(2);
                 d.set_status("Сохранится в локальном профиле".into());
             }
-            "save" | "remove" | "symbol" | "shade" | "default" => return self.save(ui, op, i),
+            "save" | "remove" | "symbol" | "shade" | "default" | "mdtt" | "prompt" => {
+                return self.save(ui, op, i);
+            }
             "primary" | "secondary" | "extra" => {
                 let Some(item) = d.get_rows().row_data(i as usize) else {
                     return Ok(());
@@ -770,6 +937,19 @@ impl Controller {
                             .or_else(|| library::desk(|data| data.templates.get(k).cloned()))
                             .ok_or("Шаблон не найден")?;
                         if op == "primary" {
+                            if builtin.is_some() && body.starts_with("{{mdtt}}") {
+                                let source = self
+                                    .tabs
+                                    .borrow()
+                                    .active()
+                                    .filter(|s| s.format == Some(crate::DocumentFormat::Pdf))
+                                    .map(|s| s.resolved_path.to_string_lossy().into_owned());
+                                if let Some(key) = source {
+                                    self.paper(ui, "extra", &key)?;
+                                    d.set_compact_card(body == mdtt::LIST);
+                                    return Ok(());
+                                }
+                            }
                             return self.insert(ui, &body, None, None);
                         }
                         d.set_key(if builtin.is_some() {
@@ -799,6 +979,17 @@ impl Controller {
     }
 }
 
+pub(super) fn sync_vault(ui: &AppWindow) {
+    let d = ui.global::<Desk>();
+    d.set_vault(
+        library::vault_root()
+            .as_deref()
+            .map(folder::display)
+            .unwrap_or_default()
+            .into(),
+    );
+    d.set_vault_warning(library::vault_warning().into());
+}
 pub(super) fn setup(
     ui: &AppWindow,
     tabs: &Rc<RefCell<TabManager>>,
@@ -814,6 +1005,10 @@ pub(super) fn setup(
     };
     let weak = ui.as_weak();
     let d = ui.global::<Desk>();
+    sync_vault(ui);
+    d.set_vault_notice(!d.get_vault_warning().is_empty());
+    c.install_quote_drag(ui);
+    c.install_formula(ui);
     d.on_icon(|key, _| {
         library::desk(|data| data.icons.get(key.as_str()).cloned().unwrap_or_default()).into()
     });

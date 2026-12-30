@@ -1,8 +1,17 @@
-use crate::{PagePlacement, ZoomMode};
+use crate::{PagePlacement, PdfPageRow, ZoomMode};
 use std::ops::Range;
 
 const TOP_MARGIN: f32 = 14.0;
 const PAGE_GAP: f32 = 28.0;
+
+/// Size inside Slint's centered, aspect-preserving Image, including raster rounding.
+pub fn image_size(page: &PagePlacement, row: &PdfPageRow) -> (f32, f32) {
+    let aspect = row.raster_width.max(1) as f32 / row.raster_height.max(1) as f32;
+    (
+        page.width.min(page.height * aspect),
+        page.height.min(page.width / aspect),
+    )
+}
 
 #[derive(Default)]
 pub struct PageLayout {

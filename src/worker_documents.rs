@@ -15,6 +15,16 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SaveMode {
+    // A copy is the normal save target outside a library.
+    Copy,
+    // Export without committing edits to the open library book.
+    Detached,
+    // Only the engine's bound source may be replaced, never a UI-supplied path.
+    Library,
+}
+
 /// Owned protocol shared by the nonblocking editor UI and native acceptance.
 #[allow(
     dead_code,
@@ -132,9 +142,10 @@ pub enum EditCommand {
         output: PathBuf,
         cancel: Arc<AtomicBool>,
     },
-    SaveCopy {
+    Save {
         key: Key,
-        output: PathBuf,
+        mode: SaveMode,
+        path: PathBuf,
         cancel: Arc<AtomicBool>,
     },
     CurrentText {
@@ -142,6 +153,37 @@ pub enum EditCommand {
         page: usize,
     },
     Stats,
+}
+impl EditCommand {
+    /// Identify the affected session even if dispatch unwinds before replying.
+    pub fn document_key(&self) -> Option<Key> {
+        Some(match self {
+            Self::Begin { key, .. }
+            | Self::Catalog { key, .. }
+            | Self::Paragraphs { key, .. }
+            | Self::EditableCatalog { key, .. }
+            | Self::PrepareAnnotation { key, .. }
+            | Self::AnnotationAt { key, .. }
+            | Self::Annotation { key, .. }
+            | Self::History { key, .. }
+            | Self::Summary { key }
+            | Self::ExportCopy { key, .. }
+            | Self::Save { key, .. }
+            | Self::CurrentText { key, .. } => *key,
+            Self::ParagraphBackground { mask, .. } => mask.token().key,
+            Self::ParagraphProof { edit, .. } | Self::ParagraphEdit { edit, .. } => edit.token.key,
+            Self::Assess { token, .. }
+            | Self::Prepare { token, .. }
+            | Self::FormatOptions { token, .. }
+            | Self::PrepareFormatted { token, .. } => token.key,
+            Self::UpdateAnnotation { change, .. } => change.token.key,
+            Self::RemoveAnnotation { token, .. } => token.key,
+            Self::Preview { candidate, .. }
+            | Self::Commit { candidate, .. }
+            | Self::Discard { candidate } => candidate.base,
+            Self::Stats => return None,
+        })
+    }
 }
 #[allow(
     dead_code,
@@ -335,10 +377,15 @@ impl<'a> Documents<'a> {
                 {
                     return Err(Error::new("view_snapshot_budget"));
                 }
-                let bytes = read_snapshot(&path)?;
-                if self.active_snapshot_bytes() + bytes.len() > paperflow_edit::snapshot_budget() {
-                    return Err(Error::new("view_snapshot_budget"));
-                }
+                // The shared reader checks current physical/commit headroom
+                // and rejects any size change before building an Arc.
+                let bytes = session::read_snapshot(&path, metadata.len()).map_err(|e| {
+                    if e.code == "session_memory_or_count_limit" {
+                        Error::new("view_snapshot_budget")
+                    } else {
+                        Error::detail("view_snapshot_io", e)
+                    }
+                })?;
                 let pinned = self
                     .engine
                     .open_snapshot(Arc::clone(&bytes))
@@ -390,6 +437,47 @@ impl<'a> Documents<'a> {
         );
         Ok(key)
     }
+    /// Keep the reader identity, caches and outstanding edits attached to
+    /// the same bytes. This runs on the PDF owner thread, before new marks.
+    pub fn adopt_library_pdf(
+        &mut self,
+        key: Key,
+        from: &Path,
+        to: PathBuf,
+    ) -> std::result::Result<(), String> {
+        let entry = self
+            .entries
+            .get_mut(&key.session)
+            .filter(|e| e.key == key && e.path == from && e.reader.format() == DocumentFormat::Pdf)
+            .ok_or("Вкладка PDF изменилась.")?;
+        if !to.canonicalize().is_ok_and(|p| p == to) {
+            return Err("Копия PDF недоступна.".into());
+        }
+        let mismatch = "Копия в библиотеке отличается или недоступна. Для следующих цитат откройте PDF из библиотеки.";
+        if entry.bound {
+            self.edit
+                .as_mut()
+                .ok_or(mismatch)?
+                .adopt_copy(key, &to)
+                .map_err(|_| mismatch)?;
+        } else if let Some(baseline) = &entry.backing {
+            session::verify_copy(&to, baseline).map_err(|_| mismatch)?;
+        } else {
+            // Large PDFs can be file-backed. Release the original file handle
+            // only after successfully opening and checking its replacement.
+            let reader = self.engine.open(&to)?;
+            if reader.format() != DocumentFormat::Pdf
+                || reader.page_count()? != entry.reader.page_count()?
+                || !identical_files(from, &to).unwrap_or(false)
+            {
+                return Err(mismatch.into());
+            }
+            entry.reader = reader;
+        }
+        entry.path = to;
+        Ok(())
+    }
+
     pub fn close(&mut self, key: Key) -> bool {
         let id = &key.session;
         if !self
@@ -444,6 +532,7 @@ impl<'a> Documents<'a> {
             return;
         };
         let Ok(summary) = edit.summary(key) else {
+            sink.fail(key, "нет сведений о сеансе правки");
             return;
         };
         if !summary.dirty {
@@ -451,20 +540,22 @@ impl<'a> Documents<'a> {
             return;
         }
         let Ok(bytes) = edit.snapshot(key, None) else {
+            sink.fail(key, "текущая версия недоступна");
             return;
         };
         let source = entry
             .path
             .canonicalize()
             .or_else(|_| std::path::absolute(&entry.path));
-        if let Ok(source) = source {
-            sink.capture(
+        match source {
+            Ok(source) => sink.capture(
                 key,
                 source,
                 summary.original_hash,
                 summary.current_hash,
                 bytes,
-            );
+            ),
+            Err(_) => sink.fail(key, "не определён путь исходного файла"),
         }
     }
     pub fn recover_copy(
@@ -559,18 +650,21 @@ impl<'a> Documents<'a> {
             return Err(Error::new("cancelled"));
         }
         self.reserve()?;
-        let bytes = self.edit_engine()?.history_snapshot(key, direction)?;
-        let reader = self
-            .engine
-            .open_snapshot(bytes)
-            .map_err(|e| Error::detail("view_candidate_open", e))?;
-        let count = reader
-            .page_count()
-            .map_err(|e| Error::detail("view_candidate_pages", e))?;
-        if count == 0 {
-            return Err(Error::new("view_candidate_empty"));
-        }
-        let event = self.edit_engine()?.history(key, direction, cancel)?;
+        let engine = self.engine;
+        let (event, reader) =
+            self.edit_engine()?
+                .history_with(key, direction, cancel, |bytes| {
+                    let reader = engine
+                        .open_snapshot(bytes)
+                        .map_err(|e| Error::detail("view_candidate_open", e))?;
+                    let count = reader
+                        .page_count()
+                        .map_err(|e| Error::detail("view_candidate_pages", e))?;
+                    if count == 0 {
+                        return Err(Error::new("view_candidate_empty"));
+                    }
+                    Ok(reader)
+                })?;
         let entry = self
             .entries
             .get_mut(&key.session)
@@ -789,15 +883,20 @@ impl<'a> Documents<'a> {
                     .export_copy(key, &output, &cancel)
                     .map(EditResult::Exported)
             }
-            EditCommand::SaveCopy {
+            EditCommand::Save {
                 key,
-                output,
+                mode,
+                path,
                 cancel,
             } => {
                 self.require_key(key)?;
-                self.edit_engine()?
-                    .save_copy(key, &output, &cancel)
-                    .map(EditResult::Saved)
+                let engine = self.edit_engine()?;
+                match mode {
+                    SaveMode::Copy => engine.save_copy(key, &path, &cancel),
+                    SaveMode::Detached => engine.save_detached_copy(key, &path, &cancel),
+                    SaveMode::Library => engine.save_library(key, &path, &cancel),
+                }
+                .map(EditResult::Saved)
             }
             EditCommand::CurrentText { key, page } => {
                 self.require_key(key)?;
@@ -820,15 +919,19 @@ impl<'a> Documents<'a> {
         }
     }
 }
-fn read_snapshot(path: &Path) -> Result<Arc<[u8]>> {
-    let mut bytes = Vec::new();
-    File::open(path)
-        .map_err(|e| Error::detail("view_snapshot_io", e))?
-        .take(paperflow_edit::pdf_buffer_budget() as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| Error::detail("view_snapshot_io", e))?;
-    if bytes.len() > paperflow_edit::pdf_buffer_budget() {
-        return Err(Error::new("pdf_memory_budget"));
+fn identical_files(from: &Path, to: &Path) -> std::io::Result<bool> {
+    let mut source = File::open(from)?;
+    let mut copy = File::open(to)?;
+    let mut a = vec![0; 64 * 1024];
+    let mut b = vec![0; a.len()];
+    loop {
+        let n = source.read(&mut a)?;
+        if n == 0 {
+            return Ok(copy.read(&mut b[..1])? == 0);
+        }
+        copy.read_exact(&mut b[..n])?;
+        if a[..n] != b[..n] {
+            return Ok(false);
+        }
     }
-    Ok(Arc::from(bytes))
 }

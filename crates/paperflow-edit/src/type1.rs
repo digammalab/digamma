@@ -326,7 +326,10 @@ impl Font {
                 .iter()
                 .filter(|(s, _)| rest.starts_with(s.as_str()))
                 .max_by_key(|(s, _)| s.len())
-                .ok_or_else(|| Error::new("type1_missing_glyph"))?;
+                .ok_or_else(|| {
+                    let code = rest.chars().next().map(u32::from).unwrap_or_default();
+                    Error::detail("type1_missing_glyph", format!("U+{code:04X}"))
+                })?;
             bytes.push(*code);
             advance += self.widths[code];
             rest = &rest[s.len()..];

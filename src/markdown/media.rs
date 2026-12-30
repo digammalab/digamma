@@ -174,13 +174,17 @@ thread_local! {
 }
 
 fn resolve(base: &Path, src: &str) -> io::Result<PathBuf> {
+    resolve_in(base, src, folder::configured(base).as_deref())
+}
+
+pub(super) fn resolve_in(base: &Path, src: &str, chosen: Option<&Path>) -> io::Result<PathBuf> {
     let s = links::decoded(src)?.replace('\\', "/");
     if s.contains([':', '\0']) || s.starts_with('/') || s.is_empty() {
         return Err(io::Error::other(
             "Доступны только локальные относительные пути",
         ));
     }
-    let root = folder::scope(base, crate::library::notes_root().as_deref());
+    let root = folder::scope(base, chosen);
     let mut path = base
         .parent()
         .ok_or_else(|| io::Error::other("Сначала сохраните заметку"))?
@@ -212,7 +216,7 @@ fn resolve(base: &Path, src: &str) -> io::Result<PathBuf> {
 type Pixels = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
 type Job = (PathBuf, std::sync::mpsc::Sender<io::Result<Pixels>>);
 
-fn raster(path: &Path) -> io::Result<Pixels> {
+pub(super) fn raster(path: &Path) -> io::Result<Pixels> {
     if path.canonicalize()? != path {
         return Err(io::Error::other("Путь к изображению изменился"));
     }
@@ -416,7 +420,7 @@ pub(super) fn setup(ui: &AppWindow, tabs: &Rc<RefCell<TabManager>>) {
         };
         let mut tabs = state.borrow_mut();
         let Some(n) = tabs
-            .active_mut()
+            .shown_note_mut()
             .and_then(|s| s.markdown.as_mut())
             .filter(|n| n.view.token == token)
         else {
@@ -469,7 +473,7 @@ pub(super) fn setup(ui: &AppWindow, tabs: &Rc<RefCell<TabManager>>) {
             let mut dialog = rfd::FileDialog::new().add_filter("Изображения", EXT);
             if let Some(dir) = tabs
                 .borrow()
-                .active()
+                .shown_note()
                 .and_then(|s| s.markdown.as_ref())
                 .and_then(|n| n.file.path.as_deref())
                 .and_then(Path::parent)
@@ -485,14 +489,14 @@ pub(super) fn setup(ui: &AppWindow, tabs: &Rc<RefCell<TabManager>>) {
             let data = data?;
             let unsaved = tabs
                 .borrow()
-                .active()
+                .shown_note()
                 .and_then(|s| s.markdown.as_ref())
                 .is_some_and(|n| n.untitled());
             if unsaved {
                 save(&ui, &tabs, false)?;
             }
             let mut st = tabs.borrow_mut();
-            let Some(n) = st.active_mut().and_then(|s| s.markdown.as_mut()) else {
+            let Some(n) = st.shown_note_mut().and_then(|s| s.markdown.as_mut()) else {
                 return Ok(());
             };
             if n.view.token != token || !n.view.editing || n.view.source || n.view.marked {

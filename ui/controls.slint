@@ -1,15 +1,123 @@
 import { Theme } from "theme.slint";
 
+export enum DocumentIcon { other, pdf, djvu, markdown }
+
+export component DocumentGlyph inherits Image {
+    in property <DocumentIcon> kind;
+    source: kind == DocumentIcon.pdf ? @image-url("icons/file-pdf.svg")
+        : kind == DocumentIcon.djvu ? @image-url("icons/file-djvu.svg")
+        : kind == DocumentIcon.markdown ? @image-url("icons/md-note.svg")
+        : @image-url("icons/file.svg");
+    out property <color> ink: kind == DocumentIcon.pdf ? (Theme.dark ? #ffb6ad : #a43e32)
+        : kind == DocumentIcon.djvu ? (Theme.dark ? #8fdac1 : #166649)
+        : kind == DocumentIcon.markdown ? (Theme.dark ? #a9ccff : #365e97)
+        : Theme.secondary;
+    colorize: ink;
+    accessible-role: none;
+}
+
+// The label remains visible in narrow panes. Only the leading mark is optional.
+export component SaveState inherits Rectangle {
+    in property <bool> unsaved;
+    in property <bool> compact;
+    private property <string> label: unsaved ? "Не сохранено" : "Сохранено";
+    private property <color> ink: unsaved ? #ffffff : #174c36;
+    width: compact ? 94px : 120px;
+    height: compact ? 24px : 28px;
+    border-radius: self.height / 2;
+    background: unsaved ? #15543b : (Theme.dark ? #b7dfc8 : #d1eedc);
+    border-width: Theme.dark && unsaved ? 1px : 0px;
+    border-color: #75bf96;
+    accessible-role: text;
+    accessible-label: label;
+    HorizontalLayout {
+        alignment: center; cross-axis-alignment: center; spacing: 6px;
+        if !root.compact && root.unsaved : Rectangle {
+            width: 7px; height: 7px; border-radius: 4px; background: root.ink;
+        }
+        if !root.compact && !root.unsaved : Image {
+            source: @image-url("icons/md-board-check.svg"); colorize: root.ink;
+            width: 14px; height: 14px; accessible-role: none;
+        }
+        Text {
+            text: root.label; font-size: root.compact ? 11px : 12px; font-weight: 600;
+            color: root.ink; vertical-alignment: center; accessible-role: none;
+        }
+    }
+}
+
+// Shared Material surface for bars and panels.
+export component Glass inherits Rectangle {
+    in property <bool> bar;
+    border-radius: root.bar ? self.height / 2 : Theme.radius-panel;
+    background: Theme.glass;
+}
+
+export component CommandBar inherits Rectangle {
+    in property <bool> bottom;
+    in property <bool> join-left;
+    in property <bool> join-right;
+    height: !self.visible ? 0px : root.bottom ? Theme.footer-height : Theme.toolbar-height;
+    vertical-stretch: 0;
+    Rectangle {
+        x: 0px; y: root.bottom ? Theme.pane-gap : 0px;
+        background: Theme.glass;
+        border-top-left-radius: root.join-left ? 0px : self.height / 2;
+        border-bottom-left-radius: self.border-top-left-radius;
+        border-top-right-radius: root.join-right ? 0px : self.height / 2;
+        border-bottom-right-radius: self.border-top-right-radius;
+        width: parent.width; height: max(0px, parent.height - Theme.pane-gap);
+        @children
+    }
+}
+
+// Paint only the four cutouts. A rounded clip on the entire scroll view
+// would rasterize the text and the page image into an intermediate layer.
+export component PaneCorners inherits Rectangle {
+    in property <length> radius: Theme.radius-panel;
+    in property <bool> join-left;
+    in property <bool> join-right;
+    private property <length> edge: min(root.radius, self.width / 2, self.height / 2);
+    visible: root.edge > 0px;
+    Path {
+        visible: !root.join-left;
+        x: 0px; y: 0px; width: root.edge; height: root.edge;
+        viewbox-width: 100; viewbox-height: 100; fill: Theme.canvas;
+        commands: "M0 0 H100 A100 100 0 0 0 0 100 Z";
+    }
+    Path {
+        visible: !root.join-right;
+        x: parent.width - root.edge; y: 0px; width: root.edge; height: root.edge;
+        viewbox-width: 100; viewbox-height: 100; fill: Theme.canvas;
+        commands: "M0 0 H100 V100 A100 100 0 0 0 0 0 Z";
+    }
+    Path {
+        visible: !root.join-left;
+        x: 0px; y: parent.height - root.edge; width: root.edge; height: root.edge;
+        viewbox-width: 100; viewbox-height: 100; fill: Theme.canvas;
+        commands: "M0 0 V100 H100 A100 100 0 0 1 0 0 Z";
+    }
+    Path {
+        visible: !root.join-right;
+        x: parent.width - root.edge; y: parent.height - root.edge; width: root.edge; height: root.edge;
+        viewbox-width: 100; viewbox-height: 100; fill: Theme.canvas;
+        commands: "M100 0 V100 H0 A100 100 0 0 0 100 0 Z";
+    }
+}
+
 export component Button inherits Rectangle {
     in property <string> text;
     in property <image> icon;
-    in property <length> icon-size: 18px;
-    in property <length> label-size: 12px;
+    in property <bool> bar-item;
+    in property <length> icon-size: self.bar-item ? 20px : 18px;
+    in property <length> label-size: self.bar-item ? 14px : 13px;
     in property <bool> primary;
     in property <bool> danger;
     in property <bool> original-icon;
     in property <bool> flat;
     in property <bool> active;
+    // The single strongest selection of a toolbar.
+    in property <bool> solid;
     in property <bool> enabled: true;
     out property <bool> has-focus: keys.has-focus;
     out property <bool> hovered: hit.has-hover;
@@ -21,36 +129,51 @@ export component Button inherits Rectangle {
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
 
-    private property <color> ink: !enabled ? Theme.disabled : danger && hit.has-hover ? white : primary ? Theme.on-accent : active ? Theme.accent : Theme.text;
-    min-width: 24px;
-    preferred-width: max(32px, contents.preferred-width + (text == "" ? 0px : 20px));
-    preferred-height: 32px;
-    min-height: 24px;
+    private property <bool> filled: (primary || solid) && enabled;
+    // Use real content padding on the document bars. Compact dialog and
+    // editor buttons retain their own sizing constraints.
+    private property <length> side-pad: !bar-item || text == "" ? 0px : Theme.button-padding;
+    private property <color> ink: !enabled ? Theme.disabled : danger && hit.has-hover ? white
+        : filled ? Theme.on-primary : active ? Theme.accent : Theme.text;
+    min-width: self.bar-item ? 40px : 24px;
+    preferred-width: self.bar-item ? max(40px, contents.preferred-width)
+        : max(32px, contents.preferred-width + (text == "" ? 0px : 20px));
+    preferred-height: self.bar-item ? Theme.button-height : 32px;
+    min-height: self.bar-item ? Theme.button-height : 24px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 9px;
+    border-radius: min(self.height, self.width) / 2;
     border-width: has-focus ? 2px : 0px;
-    border-color: primary ? Theme.title : Theme.accent;
+    border-color: Theme.accent;
+    private property <color> fill: filled ? Theme.primary : active ? Theme.selected : Theme.row;
     background: !enabled ? (flat ? transparent : Theme.row)
-        : danger && hit.has-hover ? (hit.pressed ? #a51d36 : #cc2740)
-        : primary ? (hit.pressed ? Theme.accent.darker(8%) : hit.has-hover ? Theme.accent.brighter(8%) : Theme.accent)
-        : hit.pressed ? Theme.pressed : active ? (hit.has-hover ? Theme.selected.darker(3%) : Theme.selected)
-        : hit.has-hover ? Theme.hover : flat ? transparent : Theme.row;
-    animate background { duration: 135ms; easing: ease-out; }
-    opacity: hit.pressed && root.enabled ? 0.82 : 1;
+        : danger && hit.has-hover ? (hit.pressed ? #a51d36 : #bd3947)
+        : filled || active || !flat ? (hit.pressed ? Theme.text.mix(fill, 0.13)
+            : hit.has-hover ? Theme.text.mix(fill, 0.07) : fill)
+        : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : transparent;
+    // Animate the press, never interpolate old and new theme colours.
+    opacity: hit.pressed && root.enabled ? 0.91 : 1;
     animate opacity { duration: 95ms; easing: ease-out; }
     contents := HorizontalLayout {
-        alignment: center; cross-axis-alignment: center; spacing: 7px;
+        alignment: center; cross-axis-alignment: center;
+        padding-left: root.side-pad; padding-right: root.side-pad;
+        spacing: root.bar-item ? Theme.button-spacing : 7px;
         if root.icon.width > 0 : Image {
             source: root.icon; width: root.icon-size; height: root.icon-size;
             colorize: root.original-icon ? transparent : root.ink; accessible-role: none;
         }
         if root.text != "" : Text {
             text: root.text; color: root.ink; font-size: root.label-size;
-            font-weight: root.active || root.primary ? 600 : 500;
+            font-weight: root.active || root.filled ? 600 : 500;
             vertical-alignment: center; horizontal-alignment: center;
             overflow: elide; min-width: 0px; accessible-role: none;
         }
+    }
+    // Keep keyboard focus visible even when the caller sets a custom border.
+    if root.has-focus : Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        border-radius: root.border-radius; border-width: 2px;
+        border-color: root.filled ? Theme.title : Theme.accent;
     }
     hit := TouchArea {
         enabled: root.enabled; mouse-cursor: pointer;
@@ -71,8 +194,39 @@ export component Button inherits Rectangle {
 
 export component Tool inherits Button {
     flat: true;
-    label-size: 13px;
-    height: 32px;
+    label-size: self.bar-item ? 14px : 13px;
+    height: self.bar-item ? Theme.button-height : 32px;
+}
+
+// Both document toolbars use the same frame, grid and collapse control.
+export component FloatingTools inherits Rectangle {
+    forward-focus: collapse;
+    in property <length> available-height;
+    in property <int> count;
+    in property <length> group-gaps;
+    in-out property <bool> expanded: true;
+    callback toggle();
+    out property <bool> compact: root.available-height < 45px + root.count * 38px + root.group-gaps;
+    out property <int> columns: root.compact ? 2 : 1;
+    private property <int> rows: max(1, ceil(root.count / root.columns));
+    out property <length> step: root.compact ? clamp((root.available-height - 45px) / root.rows, 28px, 38px) : 38px;
+    out property <length> list-top: 40px;
+    out property <length> list-height: root.rows * root.step - 4px + (root.compact ? 0px : root.group-gaps);
+    public pure function column-x(index: int, room: length) -> length {
+        return (room - (root.columns * 38px - 2px)) / 2 + mod(index, root.columns) * 38px;
+    }
+    width: !self.visible ? 0px : !root.expanded ? 36px : root.columns * 38px + 16px;
+    height: !root.expanded ? 36px : min(root.available-height, root.list-top + root.list-height + 9px);
+    border-radius: min(self.width / 2,26px); border-width: 0px; border-color: Theme.glass-edge;
+    background: Theme.glass; drop-shadow-color: Theme.shade; drop-shadow-blur: 10px; drop-shadow-offset-y: 3px;
+    collapse := Button {
+        x: (parent.width - self.width)/2; y: root.expanded ? 9px : 4px;
+        height: 28px; width: root.expanded ? 36px : 28px;
+        icon: root.expanded ? @image-url("icons/left.svg") : @image-url("icons/right.svg");
+        icon-size: 17px; flat: true; border-radius: 14px;
+        accessible-label: root.expanded ? "Свернуть панель инструментов" : "Развернуть панель инструментов";
+        clicked => { root.toggle(); }
+    }
 }
 
 // Shared by floating settings, recovery, confirmation and annotation forms.
@@ -81,11 +235,11 @@ export component DialogCard inherits Rectangle {
     Timer { interval: 16ms; running: !root.appeared; triggered => { root.appeared = true; } }
     opacity: appeared ? 1 : 0;
     animate opacity { duration: 165ms; easing: ease-out; }
-    background: Theme.paper;
+    background: Theme.popup;
     border-color: Theme.line;
     border-width: 1px;
-    border-radius: 18px;
-    drop-shadow-color: #11102a33;
+    border-radius: 28px;
+    drop-shadow-color: Theme.shade;
     drop-shadow-offset-y: 8px;
     drop-shadow-blur: 24px;
 }
@@ -106,17 +260,22 @@ export component FindTool inherits Tool {
 
 export component EditTool inherits Tool {
     in property <string> format;
-    text: self.active ? "Просмотр" : "Правка " + self.format;
+    in property <bool> compact;
+    text: self.compact ? "" : self.active ? "Просмотр" : "Правка " + self.format;
     icon: self.active ? @image-url("icons/file.svg") : @image-url("icons/pen.svg");
 }
 
 export component ZoomTools inherits HorizontalLayout {
+    in property <bool> bar-item;
+    in property <bool> compact;
     in property <int> percent;
     in property <bool> automatic;
     callback change(int);
     spacing: 6px; cross-axis-alignment: center;
     horizontal-stretch: 0;
     Tool {
+        bar-item: root.bar-item;
+        height: root.compact ? 28px : root.bar-item ? Theme.button-height : 32px;
         icon: @image-url("icons/minus.svg"); accessible-label: "Уменьшить масштаб (Ctrl+-)";
         enabled: root.automatic || root.percent > 50;
         clicked => { root.change(-1); }
@@ -127,6 +286,8 @@ export component ZoomTools inherits HorizontalLayout {
         horizontal-alignment: center; min-width: 44px;
     }
     Tool {
+        bar-item: root.bar-item;
+        height: root.compact ? 28px : root.bar-item ? Theme.button-height : 32px;
         icon: @image-url("icons/plus.svg"); accessible-label: "Увеличить масштаб (Ctrl++)";
         enabled: root.automatic || root.percent < 200;
         clicked => { root.change(1); }
@@ -134,5 +295,5 @@ export component ZoomTools inherits HorizontalLayout {
 }
 
 export component Divider inherits Rectangle {
-    width: 1px; height: 18px; background: Theme.line;
+    width: 1px; height: 22px; background: Theme.line;
 }
