@@ -122,7 +122,7 @@ Digamma работает с локальными файлами. Для чтен
 
 ## Для разработчиков
 
-Приложение написано на **Rust**, интерфейс — на **Slint**. За отображение PDF отвечает PDFium, за чтение DjVu — djvu-rs.
+Приложение написано на **Rust**, интерфейс на **Slint**. За отображение PDF отвечает PDFium, за чтение DjVu djvu-rs.
 
 [Сборка](BUILD.md) · [Главное окно](ui/app-window.slint) · [Обработка документов](src/document_worker.rs) · [Правка PDF](crates/paperflow-edit/src/lib.rs) · [Редактор заметок](src/markdown.rs)
 
