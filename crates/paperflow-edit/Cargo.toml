@@ -8,7 +8,7 @@ authors = ["Alexander Kraus <alxkraus@bk.ru>"]
 description = "Digamma PDF edit policy and owner-thread revision sessions"
 
 [dependencies]
-getrandom = "=0.4.3"
+getrandom = "=0.4.4"
 lopdf = { version = "=0.47.0", default-features = false }
 pdfium-render = { version = "=0.9.4", default-features = false, features = ["pdfium_7881"] }
 ttf-parser = "=0.25.1"
